@@ -16,23 +16,21 @@ from astrbot.core.star.filter.command import GreedyStr
 
 from .activity_agent import run_activity_agent
 from .activity_client import ActivityClient, ActivityError
+from .server_names import SERVER_NAMES, server_label
 
 
 @register(
     "player_stats",
     "Codex",
-    "查询 Minecraft 玩家在主服和 2服的方块统计",
-    "0.17.1",
+    "查询 Minecraft 玩家在主服和生电服的方块统计",
+    "0.17.2",
 )
 
 class PlayerStatsPlugin(Star):
-    SERVERS = (
-        ("main", "主服"),
-        ("sub", "2服"),
-    )
+    SERVERS = tuple(SERVER_NAMES.items())
     DEFAULT_LOG_QUERY_SERVER_ALIASES = {
         "main": "主服,1服,一服,main",
-        "sub": "2服,二服,副服,sub",
+        "sub": "生电服,生电,2服,二服,副服,sub",
     }
 
     def __init__(self, context: Context, config: AstrBotConfig):
@@ -140,7 +138,7 @@ class PlayerStatsPlugin(Star):
 
     @filter.command("我的游戏信息", alias={"我的信息", "我的统计", "方块统计"})
     async def my_game_stats(self, event: AstrMessageEvent):
-        """查询自己的主服和 2服统计。"""
+        """查询自己的主服和生电服统计。"""
         bound_game_id = await self.get_kv_data(self._binding_key(event), "")
         if not bound_game_id:
             yield event.plain_result(
@@ -159,7 +157,7 @@ class PlayerStatsPlugin(Star):
 
     @filter.command("肝帝榜", alias={"排行榜", "方块排行榜"})
     async def player_rankings(self, event: AstrMessageEvent):
-        """查询主服和 2服玩家方块行为排行榜。"""
+        """查询主服和生电服玩家方块行为排行榜。"""
         if not self._config_bool("enable_rankings", True):
             yield event.plain_result("肝帝榜命令已关闭。")
             return
@@ -167,7 +165,7 @@ class PlayerStatsPlugin(Star):
 
     @filter.command("活跃榜", alias={"活跃玩家", "最近活跃"})
     async def active_rankings(self, event: AstrMessageEvent):
-        """查询最近 N 天的主服和 2服活跃玩家。"""
+        """查询最近 N 天的主服和生电服活跃玩家。"""
         if not self._config_bool("enable_active_rankings", True):
             yield event.plain_result("活跃榜命令已关闭。")
             return
@@ -197,15 +195,15 @@ class PlayerStatsPlugin(Star):
     ):
         """查询 Minecraft 服务器指定坐标附近的公开交互日志。
 
-        本项目只有主服和 2服。仅当用户明确要求查询其中一个服务器上某个坐标
+        本项目只有主服和生电服。仅当用户明确要求查询其中一个服务器上某个坐标
         附近的方块、容器、桶或其他交互记录，并且已经提供完整 XYZ 坐标时调用。
-        未说明服务器、服务器含糊，或要求同时查询两个服务器时，先让用户在主服和 2服中
+        未说明服务器、服务器含糊，或要求同时查询两个服务器时，先让用户在主服和生电服中
         明确选择一个；不要猜测，也不要为两个服务器分别调用工具。工具会自动检查绑定状态，
         不要提前询问用户是否绑定；未绑定时工具会返回绑定提示。用户未指定半径时使用默认的
         5 格，不要追问；用户要求精确坐标时使用 0 格。
 
         Args:
-            server(string): 服务器名称，例如主服、1服、2服或副服
+            server(string): 服务器名称，例如主服或生电服
             x(number): X 坐标
             y(number): Y 坐标
             z(number): Z 坐标
@@ -485,7 +483,7 @@ class PlayerStatsPlugin(Star):
 
         servers = result.get("servers") or []
         found_servers = [
-            str(server.get("serverName") or server.get("serverId") or "").strip()
+            server_label(server.get("serverId"), server.get("serverName") or "").strip()
             for server in servers
         ]
         found_servers = [server for server in found_servers if server]
@@ -552,7 +550,7 @@ class PlayerStatsPlugin(Star):
                 continue
             servers.append({
                 "serverId": server_id,
-                "serverName": str(server.get("serverName") or server_id).strip(),
+                "serverName": server_label(server_id, server.get("serverName") or "").strip(),
             })
         if not servers:
             return {
@@ -799,7 +797,7 @@ class PlayerStatsPlugin(Star):
         risk_level = str(message.get("riskLevel") or "-").strip() or "-"
         return "\n".join([
             "【风险提示】",
-            f"服务器：{message.get('serverName') or message.get('serverId') or '-'}",
+            f"服务器：{server_label(message.get('serverId'), message.get('serverName') or '-')}",
             f"分析日期：{self._format_xray_date_range(message.get('fromTime'), message.get('toTime'))}",
             f"玩家：{message.get('playerName') or '-'}",
             f"风险分：{int(message.get('riskScore') or 0)}/100({risk_level})",
@@ -1046,8 +1044,7 @@ class PlayerStatsPlugin(Star):
             token = token[7:].strip()
         return {"Authorization": f"Bearer {token}"}
 
-    def _format_server_stats(self, fallback_server_name: str, data: dict[str, Any]) -> str:
-        server_name = data.get("serverName") or fallback_server_name
+    def _format_server_stats(self, server_name: str, data: dict[str, Any]) -> str:
         broken_count = int(data.get("brokenCount", data.get("digCount", 0)))
         placed_count = int(data.get("placedCount", 0))
         total_count = int(data.get("totalCount", broken_count + placed_count))
@@ -1297,10 +1294,9 @@ class PlayerStatsPlugin(Star):
     def _find_presence_server(self, servers: list[dict[str, str]], server_id: str) -> dict[str, str] | None:
         for server in servers:
             if str(server.get("serverId") or "").strip().lower() == server_id.lower():
-                fallback_name = dict(self.SERVERS).get(server_id, server_id)
                 return {
                     "serverId": server_id,
-                    "serverName": str(server.get("serverName") or fallback_name).strip(),
+                    "serverName": server_label(server_id, server.get("serverName") or "").strip(),
                 }
         return None
 

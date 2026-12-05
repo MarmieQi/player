@@ -8,6 +8,8 @@ import time
 
 import httpx
 
+from .server_names import server_label
+
 
 class ActivityError(Exception):
     """A user-safe failure from the statistics service."""
@@ -55,6 +57,8 @@ class ActivityClient:
         data = result.get("structuredContent")
         if not isinstance(data, dict) or not isinstance(data.get("servers"), list):
             raise ActivityError("玩家统计服务返回了无法识别的数据。")
+        for server in data["servers"]:
+            server["serverName"] = server_label(server["serverId"])
         return data
 
     async def _request(self, client, method, request_id, params=None):

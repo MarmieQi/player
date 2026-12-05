@@ -137,10 +137,10 @@
     "hint": "/查日志 命令里用于匹配主服的服务器名，多个别名用逗号分隔。"
   },
   "log_query_sub_aliases": {
-    "description": "查日志2服别名",
+    "description": "查日志生电服别名",
     "type": "string",
-    "default": "2服,二服,副服,sub",
-    "hint": "/查日志 命令里用于匹配 2服 的服务器名，多个别名用逗号分隔。"
+    "default": "生电服,生电,2服,二服,副服,sub",
+    "hint": "/查日志 命令里用于匹配生电服的服务器名，多个别名用逗号分隔。"
   },
   "from_date": {
     "description": "统计开始日期",

@@ -2,15 +2,16 @@
 
 from html import escape
 
+from .server_names import server_label
+
 COVERAGE = {"complete": "已归档", "partial": "数据不完整或当天仍在记录", "unavailable": "数据不可用"}
 SOURCES = {"imported": "已归档", "live": "当天快照", "missing": "数据缺失"}
-SERVER_NAMES = {"main": "主服", "sub": "2服"}
 
 
 def _rows(result):
     rows = []
     for server in result["servers"]:
-        name = SERVER_NAMES.get(server["serverId"], server["serverId"])
+        name = server_label(server["serverId"])
         for day in server.get("days", []):
             counts = day["counts"] or {}
             rows.append((name, day["date"], counts.get("broken", "—"),

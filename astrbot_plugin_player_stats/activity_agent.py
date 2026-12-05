@@ -30,7 +30,8 @@ async def run_activity_agent(context, event, client, player_id, prompt, director
             "properties": {
                 "from_date": {"type": "string", "description": "起始日期 YYYY-MM-DD"},
                 "to_date": {"type": "string", "description": "结束日期 YYYY-MM-DD"},
-                "server_id": {"type": "string", "enum": ["main", "sub", "all"]},
+                "server_id": {"type": "string", "enum": ["main", "sub", "all"],
+                              "description": "main 为主服，sub 为生电服，all 为两服"},
                 "trend": {"type": "boolean", "description": "生成分日统计时设为 true"},
             },
             "additionalProperties": False,
@@ -79,7 +80,7 @@ async def run_activity_agent(context, event, client, player_id, prompt, director
     response = await context.tool_loop_agent(
         event=event,
         chat_provider_id=provider,
-        prompt=("你负责生成 Minecraft 玩家活动报告。先查询可用数据，再按用户要求回答。"
+        prompt=("你负责生成 Minecraft 玩家活动报告。先查询可用数据，再按用户要求回答。服务器显示名固定为主服和生电服，按工具的 serverName 展示，省略内部 ID。"
                 "用户使用相对日期且当前服务器日期未知时，先用默认日期查询，读取 serverDate 再计算。只使用工具返回的数字，说明覆盖缺口；没查询到的数据不填零。当前指标仅有破坏与放置，缺少的指标应说明。"
                 "如果用户要求 HTML 或 PDF，必须调用渲染工具，确认文件生成后再告知用户。"
                 f"用户请求：{prompt}"),
