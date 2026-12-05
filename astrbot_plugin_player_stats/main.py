@@ -123,6 +123,7 @@ class PlayerStatsPlugin(Star):
     ) -> str:
         """将已整理好的 Markdown 报告渲染为美观的 PDF 或 HTML 文件并发送给玩家。
 
+        导出玩家统计、挖矿或活动报告文件时直接调用本工具（无需读取 skills/pdf/SKILL.md 或使用沙盒工具），本工具会自动渲染并发送文件。
         编写 content 时只保留玩家关心的数据与结论，省略空日期或内部技术状态；必须严格使用工具返回的真实数据。
 
         Args:
@@ -241,6 +242,38 @@ class PlayerStatsPlugin(Star):
         except Exception as exc:
             logger.warning("玩家里程碑查询失败，错误类型 %s", type(exc).__name__)
             return "玩家里程碑记录暂时无法查询。"
+
+    @filter.llm_tool(name="get_today_group_chat")
+    async def ai_today_group_chat(
+        self, event: AstrMessageEvent, player: str = "", keyword: str = "", limit: int = 50,
+    ) -> str:
+        """查询当天的群服公屏聊天记录（最新最多 100 条），可按玩家游戏 ID 或关键词筛选。
+
+        Args:
+            player(string): 可选，按发言玩家的游戏 ID 筛选（不区分大小写）
+            keyword(string): 可选，按聊天关键词筛选
+            limit(integer): 返回最新条数，1 至 100，默认 50
+        """
+        try:
+            client, player_id = await self._activity_access(event)
+            try:
+                safe_limit = int(limit)
+            except (TypeError, ValueError):
+                safe_limit = 50
+            if safe_limit < 1 or safe_limit > 100:
+                return "返回条数请控制在 1 到 100 条之间。"
+            args: dict[str, Any] = {"limit": safe_limit}
+            if player and player.strip():
+                args["player"] = player.strip()
+            if keyword and keyword.strip():
+                args["keyword"] = keyword.strip()
+            data = await client.query_today_group_chat(player_id, args)
+            return activity_json(data)
+        except ActivityError as exc:
+            return str(exc)
+        except Exception as exc:
+            logger.warning("当天群服聊天查询失败，错误类型 %s", type(exc).__name__)
+            return "当天群服聊天记录暂时无法查询。"
 
     async def _activity_access(self, event: AstrMessageEvent) -> tuple[ActivityClient, str]:
         if not self._config_bool("enable_activity_agent", False):

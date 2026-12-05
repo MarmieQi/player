@@ -56,6 +56,19 @@ class _FakeAsyncClient:
                         },
                     },
                 })
+            if tool_name == "get_today_group_chat":
+                return _FakeResponse(200, {
+                    "id": req_id,
+                    "result": {
+                        "isError": False,
+                        "structuredContent": {
+                            "date": "2026-12-05",
+                            "totalMatched": 1,
+                            "returned": 1,
+                            "rows": ["[2026-12-05 20:00:00] <Steve> hi"],
+                        },
+                    },
+                })
             return _FakeResponse(200, {
                 "id": req_id,
                 "result": {
@@ -144,12 +157,14 @@ class ActivityClientTests(unittest.IsolatedAsyncioTestCase):
             res = await client.query_resources("Steve", {"category": "ore", "serverId": "main"})
             miles = await client.query_milestones("Steve", {"serverId": "main"})
             details = await client.query_activity_details("Steve", {"serverId": "main", "block": "钻石矿"})
+            chat = await client.query_today_group_chat("Steve", {"limit": 10})
 
         self.assertEqual(res["servers"][0]["serverName"], "主服")
         self.assertEqual(miles["servers"][0]["serverName"], "主服")
         self.assertEqual(details["serverName"], "主服")
+        self.assertEqual(chat["returned"], 1)
         tool_calls = [c["json"]["params"]["name"] for c in calls if c["json"]["method"] == "tools/call"]
-        self.assertEqual(tool_calls, ["get_my_resources", "get_my_milestones", "get_my_activity_details"])
+        self.assertEqual(tool_calls, ["get_my_resources", "get_my_milestones", "get_my_activity_details", "get_today_group_chat"])
 
 
 class ActivityAgentHelperTests(unittest.TestCase):

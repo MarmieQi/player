@@ -168,6 +168,91 @@ func (s *QueryService) Search(ctx context.Context, request QueryRequest) (QueryP
 	return snapshot.page(1, 200, order), nil
 }
 
+type TodayMessagesResult struct {
+	Date         string   `json:"date"`
+	TotalMatched int      `json:"totalMatched"`
+	Returned     int      `json:"returned"`
+	Truncated    bool     `json:"truncated"`
+	Missing      bool     `json:"missing"`
+	Rows         []string `json:"rows"`
+}
+
+// TodayMessages returns up to limit latest matching chat lines from today's snapshot
+// without storing a pagination cache entry.
+func (s *QueryService) TodayMessages(ctx context.Context, player, keyword string, limit int) (TodayMessagesResult, error) {
+	if len(player) > 256 || len(keyword) > 1024 {
+		return TodayMessagesResult{}, auth.NewHTTPError(400, "玩家名或关键词过长")
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	stopShutdown := context.AfterFunc(s.lifetime, cancel)
+	defer stopShutdown()
+	defer cancel()
+	if s.lifetime.Err() != nil {
+		return TodayMessagesResult{}, auth.NewHTTPError(503, "聊天查询服务正在关闭")
+	}
+	if err := ctx.Err(); err != nil {
+		return TodayMessagesResult{}, err
+	}
+
+	todayStr := s.now().In(s.zone).Format("2006-01-02")
+	today, _ := time.ParseInLocation("2006-01-02", todayStr, s.zone)
+
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	case <-ctx.Done():
+		return TodayMessagesResult{}, ctx.Err()
+	default:
+		return TodayMessagesResult{}, auth.NewHTTPError(429, "聊天查询繁忙，请稍后重试")
+	}
+
+	files, err := s.files(ctx, today, today)
+	if err != nil {
+		return TodayMessagesResult{}, err
+	}
+	defer files.release()
+
+	snapshot, err := scanChatFiles(ctx, files, QueryRequest{Player: player, Keyword: keyword}, s.zone)
+	if err != nil {
+		return TodayMessagesResult{}, err
+	}
+
+	sort.Slice(snapshot.rows, func(i, j int) bool {
+		if !snapshot.rows[i].at.Equal(snapshot.rows[j].at) {
+			return snapshot.rows[i].at.Before(snapshot.rows[j].at)
+		}
+		return snapshot.rows[i].order < snapshot.rows[j].order
+	})
+
+	total := len(snapshot.rows)
+	start := 0
+	truncated := false
+	if total > limit {
+		start = total - limit
+		truncated = true
+	}
+	rows := make([]string, 0, total-start)
+	for _, r := range snapshot.rows[start:] {
+		rows = append(rows, r.raw)
+	}
+
+	return TodayMessagesResult{
+		Date:         todayStr,
+		TotalMatched: total,
+		Returned:     len(rows),
+		Truncated:    truncated,
+		Missing:      len(snapshot.missing) > 0,
+		Rows:         rows,
+	}, nil
+}
+
 func scanChatFiles(ctx context.Context, files queryFiles, request QueryRequest, zone *time.Location) (*querySnapshot, error) {
 	result := &querySnapshot{missing: files.missing, rows: []chatRow{}, players: []string{}}
 	players := map[string]bool{}

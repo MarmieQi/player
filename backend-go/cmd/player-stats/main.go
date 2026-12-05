@@ -118,7 +118,7 @@ func main() {
 
 	app := httpapi.NewServer(cfg, logger, authService, settingsService, shareService, importService, importJobs, logQueryService, xrayService, statsService, chatCopyService, chatQueryService)
 	routes := http.NewServeMux()
-	routes.Handle(mcpapi.Path, mcpapi.New(activity.New(statsService, importService, cfg.Location), func(ctx context.Context) (string, error) {
+	routes.Handle(mcpapi.Path, mcpapi.New(activity.New(statsService, importService, cfg.Location).WithGroupChat(chatQueryService), func(ctx context.Context) (string, error) {
 		key, err := settingsService.AstrBotKey(ctx)
 		return key.APIKey, err
 	}))

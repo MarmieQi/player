@@ -85,6 +85,9 @@ class ActivityClient:
     async def query_activity_details(self, player_id: str, arguments: dict) -> dict:
         return await self.call_tool(player_id, "get_my_activity_details", arguments)
 
+    async def query_today_group_chat(self, player_id: str, arguments: dict) -> dict:
+        return await self.call_tool(player_id, "get_today_group_chat", arguments)
+
     async def call_tool(self, player_id: str, tool_name: str, arguments: dict) -> dict:
         if not self.url or len(self.secret) < 32:
             raise ActivityError("请填写玩家 MCP 地址和后台的插件密钥。")
@@ -115,6 +118,8 @@ class ActivityClient:
                 server["serverName"] = server_label(server["serverId"])
         elif isinstance(data.get("serverId"), str):
             data["serverName"] = server_label(data["serverId"])
+        elif isinstance(data.get("rows"), list):
+            pass
         else:
             raise ActivityError("玩家统计服务返回了无法识别的数据。")
         return data

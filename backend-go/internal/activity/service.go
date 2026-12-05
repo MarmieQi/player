@@ -3,8 +3,10 @@ package activity
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
+	"player-stats-backend-go/internal/groupchat"
 	"player-stats-backend-go/internal/importer"
 	"player-stats-backend-go/internal/stats"
 	"player-stats-backend-go/internal/storage"
@@ -15,6 +17,8 @@ const DateLayout = "2006-01-02"
 var ErrInvalidRange = errors.New("日期须为 YYYY-MM-DD，覆盖 1 至 31 天且不能查询未来")
 var ErrInvalidScope = errors.New("全部历史只支持汇总且不能同时指定日期，分日统计最多查询 31 天")
 var ErrUnknownServer = errors.New("serverId 须为 main、sub 或 all")
+var ErrGroupChatUnavailable = errors.New("群服聊天查询尚未配置")
+var ErrInvalidChatLimit = errors.New("limit 须在 1 至 100 之间")
 
 type Input struct {
 	Scope    string `json:"scope,omitempty" jsonschema:"all 为全部历史汇总，range 为按日期查询"`
@@ -46,14 +50,66 @@ type ServerResult struct {
 	Days               []stats.ActivityDay `json:"days,omitempty"`
 }
 
+type GroupChatReader interface {
+	TodayMessages(ctx context.Context, player, keyword string, limit int) (groupchat.TodayMessagesResult, error)
+}
+
 type Service struct {
-	archive  *stats.Service
-	live     *importer.Service
-	location *time.Location
+	archive   *stats.Service
+	live      *importer.Service
+	groupChat GroupChatReader
+	location  *time.Location
 }
 
 func New(archive *stats.Service, live *importer.Service, location *time.Location) *Service {
 	return &Service{archive: archive, live: live, location: location}
+}
+
+func (s *Service) WithGroupChat(reader GroupChatReader) *Service {
+	s.groupChat = reader
+	return s
+}
+
+type TodayGroupChatInput struct {
+	Player  string `json:"player,omitempty" jsonschema:"可选，按游戏 ID 筛选发言（不区分大小写）"`
+	Keyword string `json:"keyword,omitempty" jsonschema:"可选，按关键词筛选聊天内容"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"返回最新条数，1 至 100，默认 50"`
+}
+
+type TodayGroupChatResult struct {
+	Timezone     string   `json:"timezone"`
+	Date         string   `json:"date"`
+	TotalMatched int      `json:"totalMatched"`
+	Returned     int      `json:"returned"`
+	Truncated    bool     `json:"truncated"`
+	Missing      bool     `json:"missing"`
+	Rows         []string `json:"rows"`
+}
+
+func (s *Service) TodayGroupChat(ctx context.Context, input TodayGroupChatInput) (TodayGroupChatResult, error) {
+	if s.groupChat == nil {
+		return TodayGroupChatResult{}, ErrGroupChatUnavailable
+	}
+	if input.Limit < 0 || input.Limit > 100 {
+		return TodayGroupChatResult{}, ErrInvalidChatLimit
+	}
+	res, err := s.groupChat.TodayMessages(ctx, strings.TrimSpace(input.Player), strings.TrimSpace(input.Keyword), input.Limit)
+	if err != nil {
+		return TodayGroupChatResult{}, err
+	}
+	rows := res.Rows
+	if rows == nil {
+		rows = []string{}
+	}
+	return TodayGroupChatResult{
+		Timezone:     s.location.String(),
+		Date:         res.Date,
+		TotalMatched: res.TotalMatched,
+		Returned:     res.Returned,
+		Truncated:    res.Truncated,
+		Missing:      res.Missing,
+		Rows:         rows,
+	}, nil
 }
 
 func (s *Service) Query(ctx context.Context, player string, input Input, trend bool) (Result, error) {

@@ -21,6 +21,7 @@ type activityStub struct {
 	resourceCalls  int
 	milestoneCalls int
 	detailCalls    int
+	chatCalls      int
 }
 
 func (s *activityStub) Query(_ context.Context, player string, input activity.Input, trend bool) (activity.Result, error) {
@@ -59,6 +60,18 @@ func (s *activityStub) Details(_ context.Context, player string, input activity.
 		Dimensions:     map[string]int64{},
 		HourlyActivity: []importer.HourCountItem{},
 		RecentEvents:   []importer.DesensitizedEvent{},
+	}, nil
+}
+
+func (s *activityStub) TodayGroupChat(_ context.Context, input activity.TodayGroupChatInput) (activity.TodayGroupChatResult, error) {
+	s.chatCalls++
+	if input.Limit > 100 {
+		return activity.TodayGroupChatResult{}, activity.ErrInvalidChatLimit
+	}
+	return activity.TodayGroupChatResult{
+		Timezone: "Asia/Shanghai",
+		Date:     "2026-12-05",
+		Rows:     []string{"[2026-12-05 20:00:00] [INFO]<Steve> hi"},
 	}, nil
 }
 
@@ -103,6 +116,10 @@ func TestMCPToolUsesSignedSubject(t *testing.T) {
 	detArgs := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_my_activity_details","arguments":{"serverId":"main","block":"钻石矿"}}}`
 	if res := callMCP(handler, replacement, detArgs); res.Code != http.StatusOK || stub.detailCalls != 1 || !strings.Contains(res.Body.String(), `"playerId":"Steve"`) {
 		t.Fatalf("get_my_activity_details failed: %d %s", res.Code, res.Body)
+	}
+	chatArgs := `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_today_group_chat","arguments":{"player":"Steve","limit":10}}}`
+	if res := callMCP(handler, replacement, chatArgs); res.Code != http.StatusOK || stub.chatCalls != 1 || !strings.Contains(res.Body.String(), `Steve`) {
+		t.Fatalf("get_today_group_chat failed: %d %s", res.Code, res.Body)
 	}
 }
 

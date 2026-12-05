@@ -31,6 +31,7 @@ type activityReader interface {
 	Resources(context.Context, string, activity.ResourceInput) (activity.ResourceResult, error)
 	Milestones(context.Context, string, activity.MilestoneInput) (activity.MilestoneResult, error)
 	Details(context.Context, string, activity.DetailsInput) (activity.DetailsResult, error)
+	TodayGroupChat(context.Context, activity.TodayGroupChatInput) (activity.TodayGroupChatResult, error)
 }
 
 func New(reader activityReader, currentKey func(context.Context) (string, error)) http.Handler {
@@ -48,6 +49,10 @@ func New(reader activityReader, currentKey func(context.Context) (string, error)
 	addTypedTool(server, "get_my_activity_details", "返回绑定玩家在单个服务器最多连续 7 天的脱敏行为明细（维度分布、24小时活跃、Top方块及最近事件，不含坐标与/w私信），支持按 block 方块名/ID 智能过滤。",
 		func(ctx context.Context, player string, input activity.DetailsInput) (activity.DetailsResult, error) {
 			return reader.Details(ctx, player, input)
+		})
+	addTypedTool(server, "get_today_group_chat", "返回当天的群服公屏聊天记录（最新最多 100 条），支持按游戏 ID 或关键词筛选。",
+		func(ctx context.Context, _ string, input activity.TodayGroupChatInput) (activity.TodayGroupChatResult, error) {
+			return reader.TodayGroupChat(ctx, input)
 		})
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
@@ -92,7 +97,9 @@ func addTypedTool[In any, Out any](server *mcp.Server, name, description string,
 				!errors.Is(err, activity.ErrInvalidScope) &&
 				!errors.Is(err, activity.ErrUnknownCategory) &&
 				!errors.Is(err, activity.ErrRequireSingleServer) &&
-				!errors.Is(err, activity.ErrDetailRangeTooWide) {
+				!errors.Is(err, activity.ErrDetailRangeTooWide) &&
+				!errors.Is(err, activity.ErrGroupChatUnavailable) &&
+				!errors.Is(err, activity.ErrInvalidChatLimit) {
 				err = errors.New("活动统计暂时不可用，请稍后重试")
 			}
 			return nil, result, err
