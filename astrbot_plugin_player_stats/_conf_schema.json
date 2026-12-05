@@ -1,4 +1,22 @@
 {
+  "enable_activity_agent": {
+    "description": "启用自然语言个人活动报告",
+    "type": "bool",
+    "default": false,
+    "hint": "使用玩家 MCP 提供个人汇总和分日统计。"
+  },
+  "activity_mcp_url": {
+    "description": "玩家 MCP 地址",
+    "type": "string",
+    "default": "",
+    "hint": "AstrBot 能访问的完整内网地址，例如 http://backend:8080/mcp/v1。"
+  },
+  "activity_group_allowlist": {
+    "description": "个人活动功能群白名单",
+    "type": "list",
+    "default": [],
+    "hint": "填写允许使用活动查询的群 ID，每行一个。为空时只有私聊可用。"
+  },
   "api_base_url": {
     "description": "接口服务地址",
     "type": "string",
@@ -15,7 +33,7 @@
     "description": "插件密钥",
     "type": "string",
     "default": "",
-    "hint": "登录网页管理后台，在系统设置里复制机器人插件密钥。"
+    "hint": "在 player 管理后台的系统设置 → 分享与插件中复制。玩家统计和 MCP 共用此密钥。"
   },
   "enable_xray_group_send": {
     "description": "启用矿透分析群发送",

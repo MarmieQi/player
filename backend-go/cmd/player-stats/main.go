@@ -13,11 +13,13 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"player-stats-backend-go/internal/activity"
 	"player-stats-backend-go/internal/auth"
 	"player-stats-backend-go/internal/config"
 	"player-stats-backend-go/internal/groupchat"
 	"player-stats-backend-go/internal/httpapi"
 	"player-stats-backend-go/internal/importer"
+	"player-stats-backend-go/internal/mcpapi"
 	"player-stats-backend-go/internal/settings"
 	"player-stats-backend-go/internal/share"
 	"player-stats-backend-go/internal/stats"
@@ -115,9 +117,15 @@ func main() {
 	defer autoScheduler.Stop()
 
 	app := httpapi.NewServer(cfg, logger, authService, settingsService, shareService, importService, importJobs, logQueryService, xrayService, statsService, chatCopyService, chatQueryService)
+	routes := http.NewServeMux()
+	routes.Handle(mcpapi.Path, mcpapi.New(activity.New(statsService, importService, cfg.Location), func(ctx context.Context) (string, error) {
+		key, err := settingsService.AstrBotKey(ctx)
+		return key.APIKey, err
+	}))
+	routes.Handle("/", app.Handler())
 	server := &http.Server{
 		Addr:              net.JoinHostPort(cfg.ServerHost, cfg.ServerPort),
-		Handler:           app.Handler(),
+		Handler:           routes,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

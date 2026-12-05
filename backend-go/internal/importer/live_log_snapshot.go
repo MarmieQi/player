@@ -43,11 +43,13 @@ type liveLogSnapshotCache struct {
 }
 
 type liveLogSnapshotEntry struct {
-	day       string
-	files     []RemoteLogFile
-	expiresAt time.Time
-	refs      int
-	retired   bool
+	activityGate chan struct{}
+	activity     *activitySnapshot
+	day          string
+	files        []RemoteLogFile
+	expiresAt    time.Time
+	refs         int
+	retired      bool
 }
 
 type liveLogSnapshotFlight struct {
@@ -230,7 +232,7 @@ func (c *liveLogSnapshotCache) refresh(key, day string, flight *liveLogSnapshotF
 		if previous := c.entries[key]; previous != nil {
 			remove = append(remove, c.retireLocked(previous)...)
 		}
-		entry := &liveLogSnapshotEntry{day: day, files: append([]RemoteLogFile(nil), files...), expiresAt: now.Add(c.ttl)}
+		entry := &liveLogSnapshotEntry{activityGate: make(chan struct{}, 1), day: day, files: append([]RemoteLogFile(nil), files...), expiresAt: now.Add(c.ttl)}
 		c.entries[key] = entry
 		for _, file := range entry.files {
 			c.owned[filepath.Clean(file.Path)] = entry

@@ -13,6 +13,7 @@
 ## 接口约定
 
 - [玩家 ID 存在性查询](api/player-presence.md)
+- [玩家活动 MCP v1](api/player-mcp.md)
 
 ## 配置
 

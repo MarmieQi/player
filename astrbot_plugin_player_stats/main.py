@@ -3,14 +3,19 @@ import inspect
 import json
 import math
 from datetime import date, datetime, timedelta, timezone
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import httpx
 import websockets
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
+from astrbot.api.message_components import File
 from astrbot.api.star import Context, Star, register
 from astrbot.core.star.filter.command import GreedyStr
+
+from .activity_agent import run_activity_agent
+from .activity_client import ActivityClient, ActivityError
 
 
 @register(
@@ -86,6 +91,52 @@ class PlayerStatsPlugin(Star):
             f"已查询到玩家数据：{servers}\n"
             "之后发送 /我的游戏信息 即可查询。"
         )
+
+    @filter.command("活动报告")
+    async def activity_report(self, event: AstrMessageEvent, request: GreedyStr = ""):
+        """查询自己的活动，可指定时间、服务器以及 HTML 或 PDF。"""
+        yield event.plain_result(await self._run_activity_request(event, str(request).strip() or "汇总我今天的游戏活动"))
+
+    @filter.llm_tool(name="get_my_player_activity")
+    async def ai_activity_report(self, event: AstrMessageEvent, request: str):
+        """查询当前用户自己的 Minecraft 活动，并可生成 HTML 或 PDF 报告。
+
+        Args:
+            request(string): 用户的查询原意，保留时间、服务器与输出格式要求
+        """
+        yield event.plain_result(await self._run_activity_request(event, request))
+
+    async def _run_activity_request(self, event: AstrMessageEvent, request: str) -> str:
+        if not self._config_bool("enable_activity_agent", False):
+            return "玩家活动报告尚未启用。"
+        groups = self.config.get("activity_group_allowlist", [])
+        if isinstance(groups, str):
+            groups = groups.splitlines()
+        allowed_groups = {str(group).strip() for group in (groups or [])}
+        if self._is_group_message(event) and self._event_group_id(event) not in allowed_groups:
+            return "当前群聊未开放玩家活动查询。"
+        player_id = await self.get_kv_data(self._binding_key(event), "")
+        if not player_id:
+            return "请先使用 /绑定游戏id 游戏ID。"
+        client = ActivityClient(
+            self.config.get("activity_mcp_url", "").strip(),
+            str(self.config.get("api_key", "")).strip(),
+        )
+        try:
+            with TemporaryDirectory(prefix="player-activity-") as directory:
+                reply, attachment = await run_activity_agent(
+                    self.context, event, client, player_id, request[:1200], directory,
+                )
+                if attachment is not None:
+                    await event.send(MessageChain(chain=[File(name=attachment.name, file=str(attachment))]))
+                elif any(word in request.lower() for word in ("pdf", "html")):
+                    return "这次查询没有生成附件，可以缩小范围后重试。"
+                return reply or ("报告已发送。" if attachment else "这次查询没有生成回复，请稍后重试。")
+        except ActivityError as exc:
+            return str(exc)
+        except Exception as exc:
+            logger.warning("玩家活动 Agent 执行失败，错误类型 %s", type(exc).__name__)
+            return "玩家活动报告暂时无法生成，请稍后重试。"
 
     @filter.command("我的游戏信息", alias={"我的信息", "我的统计", "方块统计"})
     async def my_game_stats(self, event: AstrMessageEvent):

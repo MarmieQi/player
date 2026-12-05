@@ -179,3 +179,7 @@ http://HOST_LAN_IP:9493
 ```
 
 后端地址不要加接口路径，也不要以斜杠结尾。
+
+## 个人活动 Agent
+
+个人活动和 HTML/PDF 报告通过 Go 后端的 MCP 查询。配置和协议见 [玩家活动 MCP v1](../docs/api/player-mcp.md)。

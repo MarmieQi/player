@@ -1,0 +1,73 @@
+# 玩家活动 MCP v1
+
+## 连接与授权
+
+Go 后端在 `/mcp/v1` 提供无状态 Streamable HTTP，支持 `initialize`、`notifications/initialized`、`tools/list` 和 `tools/call`。插件使用 Go 后端内网地址。公开网页的 Nginx 入口没有转发此路由。
+
+在 player 管理后台「系统设置 → 分享与插件 → AstrBot 插件」复制现有插件密钥，填入 AstrBot 的 `api_key`。玩家统计接口和 MCP 共用该密钥，后台重置后须在 AstrBot 更新。插件从真实消息读取发送者的游戏 ID 绑定，并检查群白名单。白名单为空时只接受私聊。新增个人逐条日志前需验证游戏账号归属。
+
+每个 MCP 请求以 `Authorization: Bearer <payload>.<signature>` 发送。此凭据用于私有部署的 AstrBot 服务。
+
+- `payload` 是 UTF-8 JSON 的无填充 Base64URL 编码，字段为 `aud`（固定 `player-mcp-v1`）、`sub`（绑定游戏账号）及 `exp`（Unix 秒）。
+- `signature` 是对编码后的 `payload` 使用后台插件密钥计算 HMAC-SHA256 的无填充 Base64URL 编码。插件签发 90 秒有效的凭据。服务端接受大于零且最多两分钟的剩余有效期，并检查受众和签名。
+- 游戏 ID 由凭据确定。签名和密钥由程序管理，禁止放入模型提示词。传输使用受控内网或 HTTPS。普通群友无需远程沙箱权限。
+
+## 工具
+
+| 工具 | 返回 |
+| --- | --- |
+| `get_my_activity` | 逐服返回区间内破坏、放置的合计。 |
+| `get_my_activity_trend` | 返回相同合计，加上逐服日序列，日期从早到晚。 |
+
+两个工具使用同一套输入，未知字段会被拒绝。
+
+| 字段 | 类型 | 语义 |
+| --- | --- | --- |
+| `fromDate` | 字符串，可选 | 服务器本地起始日期，格式 `YYYY-MM-DD`，包含当天。 |
+| `toDate` | 字符串，可选 | 服务器本地结束日期，包含当天。仅提供一端时查那天，均省略时查服务器当天。最多 31 个自然日，结束日期不得在未来。 |
+| `serverId` | 字符串，可选 | `main`、`sub` 或 `all`。省略等同 `all`。 |
+
+出参使用 MCP 的 `structuredContent`。以下为主服当天趋势示例。
+
+```json
+{
+  "playerId": "Steve",
+  "timezone": "Asia/Shanghai",
+  "serverDate": "2026-12-05",
+  "fromDate": "2026-12-05",
+  "toDate": "2026-12-05",
+  "servers": [
+    {
+      "serverId": "main",
+      "counts": {"broken": 14, "placed": 7},
+      "coverage": "partial",
+      "missingDates": [],
+      "latestEventAt": "2026-12-05T21:00:00+08:00",
+      "days": [
+        {
+          "date": "2026-12-05",
+          "source": "live",
+          "counts": {"broken": 14, "placed": 7},
+          "latestEventAt": "2026-12-05T21:00:00+08:00"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `counts` 为 `null` 表示该范围没有可用数据。计数为零表示可用日志里没有对应动作。单位为匹配的日志事件条数。
+- `coverage` 的 `complete` 表示每个请求日均有归档，`partial` 表示有缺失日或包含尚在记录的当天，`unavailable` 表示区间没有可用数据。归档覆盖以导入文件日期为准。
+- `source` 为 `imported`、`live` 或 `missing`。当天优先使用 SMB 快照及其缓存聚合，没有可用的 SMB 快照时尝试当天本地只读快照，再使用已有当天导入数据。每服每天只取一个来源。
+- `latestEventAt` 仅在可解析的当天快照中提供，表示数据源中最近事件时间。
+- 密钥不可用时返回 HTTP `503`，无效或过期凭据返回 HTTP `401`。参数无效和服务暂不可用以 MCP 工具错误返回。
+- v1 支持破坏和放置。未来增加指标时使用可选字段，重命名、类型或语义变更通过新的主版本入口发布。调用方应忽略未知输出字段。
+
+## AstrBot 使用方式
+
+开启自然语言个人活动报告，填写 MCP 地址和群白名单，并给人格启用 `get_my_player_activity`。也可以执行 `/活动报告 这周主服按天统计并生成 PDF`。Agent 按请求选择汇总或趋势工具，HTML/PDF 渲染消费本轮查询结果，文件由插件发送。
+
+Docker 部署让 AstrBot 和 Go 后端共享网络，并填写 AstrBot 实际可达的内网地址，例如 `http://backend:8080/mcp/v1`。
+
+- [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+- [MCP 工具协议](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
