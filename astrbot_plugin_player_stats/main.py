@@ -22,7 +22,7 @@ from .activity_client import ActivityClient, ActivityError
     "player_stats",
     "Codex",
     "查询 Minecraft 玩家在主服和 2服的方块统计",
-    "0.17.0",
+    "0.17.1",
 )
 
 class PlayerStatsPlugin(Star):
