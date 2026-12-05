@@ -29,7 +29,7 @@ func TestMCPToolUsesSignedSubject(t *testing.T) {
 	secret := strings.Repeat("a", 32)
 	stub := new(activityStub)
 	current := secret
-	handler := New(stub, func(context.Context) (string, error) { return current, nil })
+	handler := New(stub, func(context.Context) (string, error) { return current, nil }, nil)
 	expired := testToken(secret, "Steve", time.Now().Add(-time.Minute))
 	valid := testToken(secret, "Steve", time.Now().Add(time.Minute))
 	args := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_my_activity_trend","arguments":{"serverId":"main"}}}`
@@ -69,7 +69,7 @@ func callMCP(handler http.Handler, token, body string) *httptest.ResponseRecorde
 }
 
 func testToken(secret, player string, expiry time.Time) string {
-	raw, _ := json.Marshal(claims{"player-mcp-v1", player, expiry.Unix()})
+	raw, _ := json.Marshal(claims{Audience: "player-mcp-v1", PlayerID: player, ExpiresAt: expiry.Unix()})
 	payload := base64.RawURLEncoding.EncodeToString(raw)
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(payload))

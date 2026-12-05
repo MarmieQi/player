@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -20,6 +22,7 @@ import (
 	"player-stats-backend-go/internal/httpapi"
 	"player-stats-backend-go/internal/importer"
 	"player-stats-backend-go/internal/mcpapi"
+	"player-stats-backend-go/internal/personalcsv"
 	"player-stats-backend-go/internal/settings"
 	"player-stats-backend-go/internal/share"
 	"player-stats-backend-go/internal/stats"
@@ -118,10 +121,23 @@ func main() {
 
 	app := httpapi.NewServer(cfg, logger, authService, settingsService, shareService, importService, importJobs, logQueryService, xrayService, statsService, chatCopyService, chatQueryService)
 	routes := http.NewServeMux()
-	routes.Handle(mcpapi.Path, mcpapi.New(activity.New(statsService, importService, cfg.Location), func(ctx context.Context) (string, error) {
+	databasePath, err := filepath.Abs(cfg.DatabasePath)
+	if err != nil {
+		databasePath = cfg.DatabasePath
+	}
+	exportRoot := filepath.Join(cfg.XrayTempDirectory, fmt.Sprintf("personal-csv-%x", sha256.Sum256([]byte(databasePath))))
+	personal, err := personalcsv.New(db, importService, cfg.Location, exportRoot)
+	if err != nil {
+		logger.Warn("personal CSV exports unavailable", "error", err)
+	} else {
+		defer personal.Close()
+	}
+	mcpHandler := mcpapi.New(activity.New(statsService, importService, cfg.Location), func(ctx context.Context) (string, error) {
 		key, err := settingsService.AstrBotKey(ctx)
 		return key.APIKey, err
-	}))
+	}, personal)
+	routes.Handle(mcpapi.Path, mcpHandler)
+	routes.Handle(mcpapi.Path+"/exports/", mcpHandler)
 	routes.Handle("/", app.Handler())
 	server := &http.Server{
 		Addr:              net.JoinHostPort(cfg.ServerHost, cfg.ServerPort),

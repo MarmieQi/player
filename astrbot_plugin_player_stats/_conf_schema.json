@@ -17,6 +17,12 @@
     "default": [],
     "hint": "填写允许使用活动查询的群 ID，每行一个。为空时只有私聊可用。"
   },
+  "personal_csv_days": {
+    "description": "个人 CSV 默认查询天数",
+    "type": "int",
+    "default": 30,
+    "hint": "不指定日期时，默认查询最近 30 天。可设置 1 至 90 天。"
+  },
   "api_base_url": {
     "description": "接口服务地址",
     "type": "string",

@@ -18,6 +18,7 @@ from astrbot.core.star.filter.command import GreedyStr
 from .activity_agent import activity_arguments, activity_json, compact_activity, run_activity_agent
 from .activity_client import ActivityClient, ActivityError
 from .activity_reports import render_report
+from .personal_csv import PersonalCSV
 from .server_names import SERVER_NAMES, server_label
 
 
@@ -25,7 +26,7 @@ from .server_names import SERVER_NAMES, server_label
     "player_stats",
     "Codex",
     "查询 Minecraft 玩家在主服和生电服的方块统计",
-    "0.17.3",
+    "0.18.0",
 )
 
 class PlayerStatsPlugin(Star):
@@ -38,6 +39,7 @@ class PlayerStatsPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
         self.config = config
+        self._personal_csv = PersonalCSV()
         self._xray_group_task = None
         self._last_xray_ws_error = ""
         self._log_query_usage: dict[str, list[datetime]] = {}
@@ -91,6 +93,120 @@ class PlayerStatsPlugin(Star):
             f"已查询到玩家数据：{servers}\n"
             "之后发送 /我的游戏信息 即可查询。"
         )
+
+    async def _personal_access(self, event):
+        if self._is_group_message(event):
+            raise ActivityError("请私聊机器人操作个人明细。")
+        client, player = await self._activity_access(event)
+        return client, player, self._personal_csv.actor(event)
+
+    def _personal_range(self, server, from_date="", to_date="", days=0):
+        selected = self._resolve_log_query_server(server)
+        if selected is None:
+            raise ActivityError("请选择主服或生电服。")
+        if days != int(days) or not 0 <= days <= 90:
+            raise ActivityError("天数须为 1 至 90 的整数。")
+        default_days = max(1, min(int(self.config.get("personal_csv_days", 30)), 90))
+        return self._personal_csv.dates(selected["serverId"], from_date, to_date, int(days) or default_days)
+
+    @filter.command("验证游戏id")
+    async def verify_personal_player(self, event: AstrMessageEvent, args: GreedyStr = ""):
+        """私聊验证绑定的游戏账号，例如 /验证游戏id 生电服。"""
+        parts = str(args).split()
+        if len(parts) not in (1, 2):
+            yield event.plain_result("用法：/验证游戏id 生电服 [验证码]")
+            return
+        try:
+            client, player, actor = await self._personal_access(event)
+            selected = self._resolve_log_query_server(parts[0])
+            if selected is None:
+                raise ActivityError("请选择主服或生电服。")
+            params = {"serverId": selected["serverId"]}
+            if len(parts) == 1:
+                result = await client.call(player, "start_my_verification", params, actor=actor)
+                code = result["code"]
+                name = selected["serverName"]
+                yield event.plain_result(
+                    f"请用 {player} 登录{name}，在游戏里输入 /playerverify {code}。"
+                    f"然后回这里发 /验证游戏id {name} {code}。验证码 15 分钟有效。"
+                )
+            else:
+                await client.call(player, "confirm_my_verification", {**params, "code": parts[1]}, actor=actor)
+                yield event.plain_result(f'{selected["serverName"]}账号验证成功。')
+        except ActivityError as exc:
+            yield event.plain_result(str(exc))
+
+    @filter.llm_tool(name="search_my_events")
+    async def search_my_events(self, event: AstrMessageEvent, server: str, from_date: str = "", to_date: str = "", days: float = 0) -> str:
+        """私聊查询已验证服务器上的个人操作，最多返回 10 条简短预览。
+        Args:
+            server(string): 主服或生电服，未指定时先询问
+            from_date(string): 起始日期 YYYY-MM-DD
+            to_date(string): 结束日期 YYYY-MM-DD
+            days(number): 无起始日期时最近多少天，默认 30，最多 90
+        """
+        try:
+            return activity_json(await self._personal_preview(event, server, from_date, to_date, days))
+        except (ActivityError, TypeError, ValueError) as exc:
+            return str(exc)
+
+    async def _personal_preview(self, event, server, from_date="", to_date="", days=0):
+        client, player, actor = await self._personal_access(event)
+        params = self._personal_range(server, from_date, to_date, days)
+        return await client.call(player, "search_my_events", params, actor=actor)
+
+    @filter.command("我的明细")
+    async def my_events_command(self, event: AstrMessageEvent, args: GreedyStr = ""):
+        """私聊查询个人活动，例如 /我的明细 生电服 2026-11-01 2026-11-30。"""
+        parts = str(args).split()
+        if not 1 <= len(parts) <= 3:
+            yield event.plain_result("用法：/我的明细 生电服 [起始日期] [结束日期]")
+            return
+        try:
+            data = await self._personal_preview(event, *parts)
+            lines = [f'{data["fromDate"]} 至 {data["toDate"]}，匹配 {data["count"]} 条，最多显示最近 10 条。']
+            lines.extend(f'{row["date"]} {row["time"]} {row["action"]}' for row in data["rows"])
+            if suffix := self._personal_csv.coverage(data):
+                lines.append(suffix + "。")
+            yield event.plain_result("\n".join(lines))
+        except (ActivityError, TypeError, ValueError) as exc:
+            yield event.plain_result(str(exc))
+
+    @filter.llm_tool(name="export_my_events")
+    async def export_my_events(self, event: AstrMessageEvent, server: str, from_date: str = "", to_date: str = "", days: float = 0) -> str:
+        """私聊异步导出已验证服务器的个人操作 CSV，完成后由插件发送文件。
+        Args:
+            server(string): 主服或生电服，未指定时先询问
+            from_date(string): 起始日期 YYYY-MM-DD
+            to_date(string): 结束日期 YYYY-MM-DD
+            days(number): 无起始日期时最近多少天，默认 30，最多 90
+        """
+        try:
+            client, player, actor = await self._personal_access(event)
+            params = self._personal_range(server, from_date, to_date, days)
+            return await self._personal_csv.start(event, client, player, actor, params)
+        except (ActivityError, TypeError, ValueError) as exc:
+            return str(exc)
+
+    @filter.command("导出我的明细")
+    async def export_events_command(self, event: AstrMessageEvent, args: GreedyStr = ""):
+        """私聊导出 CSV，例如 /导出我的明细 生电服。"""
+        parts = str(args).split()
+        if not 1 <= len(parts) <= 3:
+            yield event.plain_result("用法：/导出我的明细 生电服 [起始日期] [结束日期]")
+            return
+        yield event.plain_result(await self.export_my_events(event, *parts))
+
+    @filter.command("领取明细")
+    async def receive_personal_export(self, event: AstrMessageEvent, job_id: str):
+        """私聊查看或领取指定导出任务。"""
+        try:
+            client, player, actor = await self._personal_access(event)
+            result = await client.call(player, "get_my_export", {"id": job_id}, actor=actor)
+            await self._personal_csv.send_result(event, client, player, actor, result)
+        except ActivityError as exc:
+            await event.send(event.plain_result(str(exc)))
+
 
     @filter.command("活动报告")
     async def activity_report(self, event: AstrMessageEvent, request: GreedyStr = ""):
@@ -1556,6 +1672,7 @@ class PlayerStatsPlugin(Star):
 
     async def terminate(self):
         """插件卸载时调用。"""
+        await self._personal_csv.close()
         if self._xray_group_task:
             self._xray_group_task.cancel()
             try:

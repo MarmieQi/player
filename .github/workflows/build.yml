@@ -40,7 +40,7 @@ jobs:
       - name: Race checks
         env:
           CGO_ENABLED: "1"
-        run: go test -race ./internal/storage ./internal/settings ./internal/importer ./internal/groupchat ./internal/share ./internal/httpapi
+        run: go test -race ./internal/storage ./internal/settings ./internal/importer ./internal/groupchat ./internal/share ./internal/httpapi ./internal/personalcsv ./internal/mcpapi
 
       - name: Build
         env:
