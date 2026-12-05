@@ -1,7 +1,10 @@
 import base64
 import hashlib
 import hmac
+import importlib.util
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 from astrbot_plugin_player_stats.activity_agent import (
@@ -9,6 +12,7 @@ from astrbot_plugin_player_stats.activity_agent import (
     compact_activity,
 )
 from astrbot_plugin_player_stats.activity_client import ActivityClient, ActivityError
+from astrbot_plugin_player_stats.activity_reports import _parse_markdown, render_markdown_report
 
 
 class _FakeResponse:
@@ -179,6 +183,41 @@ class ActivityAgentHelperTests(unittest.TestCase):
             ("2026-12-04", 12, 4),
             ("2026-12-05", None, None),
         ])
+
+
+class MarkdownReportTests(unittest.TestCase):
+    SAMPLE_MD = (
+        "> 本周在**主服**表现活跃。\n\n"
+        "## 挖矿汇总\n\n"
+        "| 矿物 | 数量 |\n"
+        "|---|---|\n"
+        "| 钻石矿 | 46 |\n\n"
+        "- 夜间 21:00 最活跃\n"
+        "- 里程碑：`FIRST_DIAMOND`\n"
+    )
+
+    def test_parse_markdown_extracts_blocks(self):
+        blocks = _parse_markdown(self.SAMPLE_MD)
+        self.assertEqual([b.kind for b in blocks], ["quote", "heading", "table", "ul"])
+        self.assertEqual(blocks[2].rows[1], ("钻石矿", "46"))
+
+    def test_render_html_escapes_script_and_renders_table(self):
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "report.html"
+            render_markdown_report(out, self.SAMPLE_MD + "\n<script>alert(1)</script>", "Steve 报告", "html")
+            html_text = out.read_text(encoding="utf-8")
+            self.assertIn("<table>", html_text)
+            self.assertIn("<strong>主服</strong>", html_text)
+            self.assertNotIn("<script>", html_text)
+            self.assertIn("&lt;script&gt;", html_text)
+
+    @unittest.skipUnless(importlib.util.find_spec("reportlab") is not None, "reportlab not installed")
+    def test_render_pdf_creates_nonempty_file(self):
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "report.pdf"
+            render_markdown_report(out, self.SAMPLE_MD, "Steve 报告", "pdf")
+            data = out.read_bytes()
+            self.assertTrue(data.startswith(b"%PDF-"))
 
 
 if __name__ == "__main__":

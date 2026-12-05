@@ -17,7 +17,7 @@ from astrbot.core.star.filter.command import GreedyStr
 
 from .activity_agent import activity_arguments, activity_json, compact_activity
 from .activity_client import ActivityClient, ActivityError
-from .activity_reports import render_report
+from .activity_reports import render_markdown_report
 from .server_names import SERVER_NAMES, server_label
 
 
@@ -95,39 +95,61 @@ class PlayerStatsPlugin(Star):
     @filter.llm_tool(name="get_my_player_activity")
     async def ai_activity_report(
         self, event: AstrMessageEvent, from_date: str = "", to_date: str = "",
-        server_id: str = "all", trend: bool = False, report_format: str = "", scope: str = "",
+        server_id: str = "all", trend: bool = False, scope: str = "",
     ) -> str:
-        """查询当前玩家的破坏和放置，用主服、生电服简短回复。指定单服却无法判断时先问。
+        """查询当前玩家的破坏和放置统计，用主服、生电服简短回复。指定单服却无法判断时先问。
 
         Args:
             from_date(string): 起始日期 YYYY-MM-DD，两端均空时查今天
             to_date(string): 结束日期 YYYY-MM-DD，包含当天
             server_id(string): main 为主服，sub 为生电服，all 为两服
             trend(boolean): 比较日期或请求趋势时才设为 true
-            report_format(string): 只在用户要求文件时填 pdf 或 html
-            scope(string): 全部游玩记录用 all，明确查今天或指定区间用 range；无日期的文件默认汇总全部
+            scope(string): 全部游玩记录用 all，明确查今天或指定区间用 range
         """
-        report_format = report_format.lower()
-        if report_format not in ("", "pdf", "html"):
-            return "文件格式请选择 PDF 或 HTML。"
         try:
             client, player_id = await self._activity_access(event)
-            if not scope and report_format and not (from_date or to_date):
-                scope = "all"
             args = activity_arguments(from_date, to_date, server_id, scope)
             data = await client.query(player_id, args, trend=trend and scope != "all")
-            if not report_format:
-                return activity_json(compact_activity(data))
-            with TemporaryDirectory(prefix="player-activity-") as directory:
-                attachment = Path(directory) / f"player-activity.{report_format}"
-                await asyncio.to_thread(render_report, attachment, data, "玩家活动报告", report_format)
-                await event.send(MessageChain(chain=[File(name=attachment.name, file=str(attachment))]))
-            return "报告已发送。简短确认即可。"
+            return activity_json(compact_activity(data))
         except ActivityError as exc:
             return str(exc)
         except Exception as exc:
             logger.warning("玩家活动查询失败，错误类型 %s", type(exc).__name__)
             return "玩家活动暂时无法查询。"
+
+    @filter.llm_tool(name="export_player_report")
+    async def ai_export_player_report(
+        self, event: AstrMessageEvent, content: str, format: str = "pdf", title: str = "玩家活动报告",
+    ) -> str:
+        """将已整理好的 Markdown 报告渲染为美观的 PDF 或 HTML 文件并发送给玩家。
+
+        编写 content 时只保留玩家关心的数据与结论，省略空日期或内部技术状态；必须严格使用工具返回的真实数据。
+
+        Args:
+            content(string): 结构化 Markdown 正文，支持标题、列表、表格、加粗和引用块
+            format(string): 导出格式，pdf 或 html，默认 pdf
+            title(string): 报告标题
+        """
+        report_format = (format or "pdf").strip().lower()
+        if report_format not in ("pdf", "html"):
+            return "文件格式请选择 pdf 或 html。"
+        markdown_text = (content or "").strip()
+        if not markdown_text:
+            return "报告正文不能为空。"
+        if len(markdown_text) > 30000:
+            return "报告内容过长，请精简后再导出。"
+        try:
+            await self._activity_access(event)
+            with TemporaryDirectory(prefix="player-activity-") as directory:
+                attachment = Path(directory) / f"player-report.{report_format}"
+                await asyncio.to_thread(render_markdown_report, attachment, markdown_text, title, report_format)
+                await event.send(MessageChain(chain=[File(name=attachment.name, file=str(attachment))]))
+            return "报告已生成并发送。"
+        except ActivityError as exc:
+            return str(exc)
+        except Exception as exc:
+            logger.warning("玩家报告导出失败，错误类型 %s", type(exc).__name__)
+            return "玩家报告暂时无法生成，请稍后重试。"
 
     @filter.llm_tool(name="get_my_player_resources")
     async def ai_player_resources(
