@@ -4,9 +4,41 @@ import asyncio
 import json
 from pathlib import Path
 
-
 from .activity_client import ActivityError
 from .activity_reports import render_report
+
+
+def compact_activity(data):
+    """Give the model summary counts and compact daily rows."""
+    result = {key: data[key] for key in ("scope", "fromDate", "toDate", "serverDate") if key in data}
+    result["servers"] = []
+    for server in data["servers"]:
+        item = {key: server[key] for key in ("serverName", "counts", "coverage", "missingDates", "latestEventAt",
+                                                       "archiveFromDate", "archiveToDate", "archivedDays", "archiveMissingDays")
+                if server.get(key) or key == "counts"}
+        if "days" in server:
+            result["dayFields"] = ("date", "broken", "placed")
+            item["days"] = [
+                (day["date"], (day["counts"] or {}).get("broken"), (day["counts"] or {}).get("placed"))
+                for day in server["days"]
+            ]
+        result["servers"].append(item)
+    return result
+
+
+def activity_json(data):
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+def activity_arguments(from_date, to_date, server_id, scope):
+    if scope not in ("", "range", "all"):
+        raise ActivityError("范围请选择当天、日期区间或全部历史。")
+    if scope == "all" and (from_date or to_date):
+        raise ActivityError("全部历史查询无需指定日期。")
+    arguments = {"fromDate": from_date, "toDate": to_date, "serverId": server_id}
+    if scope == "all":
+        arguments["scope"] = scope
+    return arguments
 
 
 async def run_activity_agent(context, event, client, player_id, prompt, directory):
@@ -19,6 +51,7 @@ async def run_activity_agent(context, event, client, player_id, prompt, director
         from astrbot.core.agent.tool import FunctionTool, ToolSet
 
     datasets = {}
+    queries = {}
     attachment = None
 
     @dataclass
@@ -32,21 +65,26 @@ async def run_activity_agent(context, event, client, player_id, prompt, director
                 "to_date": {"type": "string", "description": "结束日期 YYYY-MM-DD"},
                 "server_id": {"type": "string", "enum": ["main", "sub", "all"],
                               "description": "main 为主服，sub 为生电服，all 为两服"},
-                "trend": {"type": "boolean", "description": "生成分日统计时设为 true"},
+                "trend": {"type": "boolean", "description": "仅 31 天内分日查询时设为 true"},
+                "scope": {"type": "string", "enum": ["range", "all"],
+                          "description": "all 为全历史汇总，不能同时传日期或分日。"},
             },
             "additionalProperties": False,
         })
 
-        async def call(self, context, from_date="", to_date="", server_id="all", trend=False):
+        async def call(self, context, from_date="", to_date="", server_id="all", trend=False, scope="range"):
             try:
-                data = await client.query(player_id, {
-                    "fromDate": from_date, "toDate": to_date, "serverId": server_id,
-                }, trend=trend)
+                args = activity_arguments(from_date, to_date, server_id, scope)
+                key = (tuple(args.items()), trend)
+                if key in queries:
+                    return f"该查询已完成，使用数据编号 {queries[key]}。"
+                data = await client.query(player_id, args, trend=trend)
             except ActivityError as exc:
                 return str(exc)
             reference = str(len(datasets) + 1)
             datasets[reference] = data
-            return json.dumps({"dataset": reference, "data": data}, ensure_ascii=False)
+            queries[key] = reference
+            return activity_json({"dataset": reference, "data": compact_activity(data)})
 
     @dataclass
     class RenderActivity(FunctionTool):
@@ -80,12 +118,11 @@ async def run_activity_agent(context, event, client, player_id, prompt, director
     response = await context.tool_loop_agent(
         event=event,
         chat_provider_id=provider,
-        prompt=("你负责生成 Minecraft 玩家活动报告。先查询可用数据，再按用户要求回答。服务器显示名固定为主服和生电服，按工具的 serverName 展示，省略内部 ID。"
-                "用户使用相对日期且当前服务器日期未知时，先用默认日期查询，读取 serverDate 再计算。只使用工具返回的数字，说明覆盖缺口；没查询到的数据不填零。当前指标仅有破坏与放置，缺少的指标应说明。"
-                "如果用户要求 HTML 或 PDF，必须调用渲染工具，确认文件生成后再告知用户。"
+        prompt=("查询后简短回答，用主服和生电服。仅报告已查到的破坏、放置，"
+                "区分缺失和零。相对日期可先查服务器当天。未指定日期的报告和全部记录用 scope=all 汇总，再渲染。对于指定但无法确定的单服，先问主服还是生电服。"
                 f"用户请求：{prompt}"),
         tools=ToolSet([QueryActivity(), RenderActivity()]),
-        max_steps=7,
+        max_steps=5,
         tool_call_timeout=30,
     )
     return response.completion_text, attachment

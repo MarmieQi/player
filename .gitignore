@@ -8,6 +8,7 @@
 /frontend-vue/node_modules/
 /frontend-vue/dist/
 /backend-go/tmp/
+/astrbot_plugin_player_stats.zip
 
 # Only reviewed, current project documentation is versioned
 /docs/*

@@ -13,15 +13,18 @@ import (
 const DateLayout = "2006-01-02"
 
 var ErrInvalidRange = errors.New("日期须为 YYYY-MM-DD，覆盖 1 至 31 天且不能查询未来")
+var ErrInvalidScope = errors.New("全部历史只支持汇总且不能同时指定日期，分日统计最多查询 31 天")
 var ErrUnknownServer = errors.New("serverId 须为 main、sub 或 all")
 
 type Input struct {
+	Scope    string `json:"scope,omitempty" jsonschema:"all 为全部历史汇总，range 为按日期查询"`
 	FromDate string `json:"fromDate,omitempty" jsonschema:"服务器时区起始日期 YYYY-MM-DD，省略时使用另一端或今天"`
 	ToDate   string `json:"toDate,omitempty" jsonschema:"服务器时区结束日期 YYYY-MM-DD，包含当天"`
 	ServerID string `json:"serverId,omitempty" jsonschema:"main、sub 或 all，省略时查询两个服"`
 }
 
 type Result struct {
+	Scope      string         `json:"scope,omitempty"`
 	PlayerID   string         `json:"playerId"`
 	Timezone   string         `json:"timezone"`
 	ServerDate string         `json:"serverDate"`
@@ -31,12 +34,16 @@ type Result struct {
 }
 
 type ServerResult struct {
-	ServerID      string              `json:"serverId"`
-	Counts        *stats.Counts       `json:"counts"`
-	Coverage      string              `json:"coverage"`
-	MissingDates  []string            `json:"missingDates"`
-	LatestEventAt *time.Time          `json:"latestEventAt,omitempty"`
-	Days          []stats.ActivityDay `json:"days,omitempty"`
+	ArchiveFromDate    string              `json:"archiveFromDate,omitempty"`
+	ArchiveToDate      string              `json:"archiveToDate,omitempty"`
+	ArchivedDays       int                 `json:"archivedDays,omitempty"`
+	ArchiveMissingDays int                 `json:"archiveMissingDays,omitempty"`
+	ServerID           string              `json:"serverId"`
+	Counts             *stats.Counts       `json:"counts"`
+	Coverage           string              `json:"coverage"`
+	MissingDates       []string            `json:"missingDates"`
+	LatestEventAt      *time.Time          `json:"latestEventAt,omitempty"`
+	Days               []stats.ActivityDay `json:"days,omitempty"`
 }
 
 type Service struct {
@@ -51,10 +58,7 @@ func New(archive *stats.Service, live *importer.Service, location *time.Location
 
 func (s *Service) Query(ctx context.Context, player string, input Input, trend bool) (Result, error) {
 	today := storage.Date(time.Now().In(s.location))
-	from, to, err := dates(input, today, s.location)
-	if err != nil {
-		return Result{}, err
-	}
+
 	servers := []string{"main", "sub"}
 	switch input.ServerID {
 	case "", "all":
@@ -63,6 +67,19 @@ func (s *Service) Query(ctx context.Context, player string, input Input, trend b
 	default:
 		return Result{}, ErrUnknownServer
 	}
+	if input.Scope == "all" {
+		if trend || input.FromDate != "" || input.ToDate != "" {
+			return Result{}, ErrInvalidScope
+		}
+		return s.history(ctx, player, servers, today)
+	}
+	if input.Scope != "" && input.Scope != "range" {
+		return Result{}, ErrInvalidScope
+	}
+	from, to, err := dates(input, today, s.location)
+	if err != nil {
+		return Result{}, err
+	}
 	result := Result{PlayerID: player, Timezone: s.location.String(), ServerDate: today, FromDate: storage.Date(from), ToDate: storage.Date(to)}
 	for _, server := range servers {
 		series, err := s.server(ctx, server, player, from, to, today, trend)
@@ -70,6 +87,40 @@ func (s *Service) Query(ctx context.Context, player string, input Input, trend b
 			return Result{}, err
 		}
 		result.Servers = append(result.Servers, series)
+	}
+	return result, nil
+}
+
+func (s *Service) history(ctx context.Context, player string, servers []string, today string) (Result, error) {
+	date, _ := time.ParseInLocation(DateLayout, today, s.location)
+	result := Result{Scope: "all", PlayerID: player, Timezone: s.location.String(), ServerDate: today,
+		FromDate: today, ToDate: today}
+	for _, server := range servers {
+		archive, err := s.archive.ActivityHistory(ctx, server, player, today)
+		if err != nil {
+			return Result{}, err
+		}
+		current, err := s.server(ctx, server, player, date, date, today, false)
+		if err != nil {
+			return Result{}, err
+		}
+		if archive.Counts != nil {
+			current.ArchiveFromDate = archive.FirstDate
+			current.ArchiveToDate = archive.LastDate
+			current.ArchivedDays = archive.CoveredDays
+			current.ArchiveMissingDays = archive.MissingDays
+			if archive.FirstDate < result.FromDate {
+				result.FromDate = archive.FirstDate
+			}
+			if current.Counts == nil {
+				current.Counts = archive.Counts
+			} else {
+				current.Counts.Broken += archive.Counts.Broken
+				current.Counts.Placed += archive.Counts.Placed
+			}
+			current.Coverage = "partial"
+		}
+		result.Servers = append(result.Servers, current)
 	}
 	return result, nil
 }

@@ -19,10 +19,11 @@ Go 后端在 `/mcp/v1` 提供无状态 Streamable HTTP，支持 `initialize`、`
 | `get_my_activity` | 逐服返回区间内破坏、放置的合计。 |
 | `get_my_activity_trend` | 返回相同合计，加上逐服日序列，日期从早到晚。 |
 
-两个工具使用同一套输入，未知字段会被拒绝。
+两个工具使用同一套输入，未知字段会被拒绝。仅汇总工具支持全部历史。
 
 | 字段 | 类型 | 语义 |
 | --- | --- | --- |
+| `scope` | 字符串，可选 | `all` 查全部已归档和可用当天数据，禁止同时指定日期。省略或 `range` 按日期规则查询。 |
 | `fromDate` | 字符串，可选 | 服务器本地起始日期，格式 `YYYY-MM-DD`，包含当天。 |
 | `toDate` | 字符串，可选 | 服务器本地结束日期，包含当天。仅提供一端时查那天，均省略时查服务器当天。最多 31 个自然日，结束日期不得在未来。 |
 | `serverId` | 字符串，可选 | `main`、`sub` 或 `all`。省略等同 `all`。 |
@@ -56,6 +57,7 @@ Go 后端在 `/mcp/v1` 提供无状态 Streamable HTTP，支持 `initialize`、`
 }
 ```
 
+- 全部历史响应包含 `scope: all`，每服可附 `archiveFromDate`、`archiveToDate`、`archivedDays` 和档案区间内的 `archiveMissingDays`。这一范围只返回合计和覆盖信息。
 - `counts` 为 `null` 表示该范围没有可用数据。计数为零表示可用日志里没有对应动作。单位为匹配的日志事件条数。
 - `coverage` 的 `complete` 表示每个请求日均有归档，`partial` 表示有缺失日或包含尚在记录的当天，`unavailable` 表示区间没有可用数据。归档覆盖以导入文件日期为准。
 - `source` 为 `imported`、`live` 或 `missing`。当天优先使用 SMB 快照及其缓存聚合，没有可用的 SMB 快照时尝试当天本地只读快照，再使用已有当天导入数据。每服每天只取一个来源。
@@ -65,7 +67,7 @@ Go 后端在 `/mcp/v1` 提供无状态 Streamable HTTP，支持 `initialize`、`
 
 ## AstrBot 使用方式
 
-开启自然语言个人活动报告，填写 MCP 地址和群白名单，并给人格启用 `get_my_player_activity`。也可以执行 `/活动报告 这周主服按天统计并生成 PDF`。Agent 按请求选择汇总或趋势工具，HTML/PDF 渲染消费本轮查询结果，文件由插件发送。
+开启自然语言个人活动报告，填写 MCP 地址和群白名单，并给人格启用 `get_my_player_activity`。也可以执行 `/活动报告 这周主服按天统计并生成 PDF`。自然语言查询直接调用 MCP。用户要求全部记录，或导出时未限定日期，使用全部历史汇总。按日趋势仍最多查 31 天。HTML/PDF 使用同一份查询结果。
 
 AstrBot 的 MCP 地址填写 player 宿主机的管理入口，例如 `http://player宿主机内网IP:8843/mcp/v1`。
 

@@ -3,6 +3,7 @@ import inspect
 import json
 import math
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
@@ -14,8 +15,9 @@ from astrbot.api.message_components import File
 from astrbot.api.star import Context, Star, register
 from astrbot.core.star.filter.command import GreedyStr
 
-from .activity_agent import run_activity_agent
+from .activity_agent import activity_arguments, activity_json, compact_activity, run_activity_agent
 from .activity_client import ActivityClient, ActivityError
+from .activity_reports import render_report
 from .server_names import SERVER_NAMES, server_label
 
 
@@ -23,7 +25,7 @@ from .server_names import SERVER_NAMES, server_label
     "player_stats",
     "Codex",
     "查询 Minecraft 玩家在主服和生电服的方块统计",
-    "0.17.2",
+    "0.17.3",
 )
 
 class PlayerStatsPlugin(Star):
@@ -96,31 +98,63 @@ class PlayerStatsPlugin(Star):
         yield event.plain_result(await self._run_activity_request(event, str(request).strip() or "汇总我今天的游戏活动"))
 
     @filter.llm_tool(name="get_my_player_activity")
-    async def ai_activity_report(self, event: AstrMessageEvent, request: str):
-        """查询当前用户自己的 Minecraft 活动，并可生成 HTML 或 PDF 报告。
+    async def ai_activity_report(
+        self, event: AstrMessageEvent, from_date: str = "", to_date: str = "",
+        server_id: str = "all", trend: bool = False, report_format: str = "", scope: str = "",
+    ) -> str:
+        """查询当前玩家的破坏和放置，用主服、生电服简短回复。指定单服却无法判断时先问。
 
         Args:
-            request(string): 用户的查询原意，保留时间、服务器与输出格式要求
+            from_date(string): 起始日期 YYYY-MM-DD，两端均空时查今天
+            to_date(string): 结束日期 YYYY-MM-DD，包含当天
+            server_id(string): main 为主服，sub 为生电服，all 为两服
+            trend(boolean): 比较日期或请求趋势时才设为 true
+            report_format(string): 只在用户要求文件时填 pdf 或 html
+            scope(string): 全部游玩记录用 all，明确查今天或指定区间用 range；无日期的文件默认汇总全部
         """
-        yield event.plain_result(await self._run_activity_request(event, request))
+        report_format = report_format.lower()
+        if report_format not in ("", "pdf", "html"):
+            return "文件格式请选择 PDF 或 HTML。"
+        try:
+            client, player_id = await self._activity_access(event)
+            if not scope and report_format and not (from_date or to_date):
+                scope = "all"
+            args = activity_arguments(from_date, to_date, server_id, scope)
+            data = await client.query(player_id, args, trend=trend and scope != "all")
+            if not report_format:
+                return activity_json(compact_activity(data))
+            with TemporaryDirectory(prefix="player-activity-") as directory:
+                attachment = Path(directory) / f"player-activity.{report_format}"
+                await asyncio.to_thread(render_report, attachment, data, "玩家活动报告", report_format)
+                await event.send(MessageChain(chain=[File(name=attachment.name, file=str(attachment))]))
+            return "报告已发送。简短确认即可。"
+        except ActivityError as exc:
+            return str(exc)
+        except Exception as exc:
+            logger.warning("玩家活动查询失败，错误类型 %s", type(exc).__name__)
+            return "玩家活动暂时无法查询。"
 
-    async def _run_activity_request(self, event: AstrMessageEvent, request: str) -> str:
+    async def _activity_access(self, event: AstrMessageEvent) -> tuple[ActivityClient, str]:
         if not self._config_bool("enable_activity_agent", False):
-            return "玩家活动报告尚未启用。"
+            raise ActivityError("玩家活动报告尚未启用。")
         groups = self.config.get("activity_group_allowlist", [])
         if isinstance(groups, str):
             groups = groups.splitlines()
         allowed_groups = {str(group).strip() for group in (groups or [])}
         if self._is_group_message(event) and self._event_group_id(event) not in allowed_groups:
-            return "当前群聊未开放玩家活动查询。"
+            raise ActivityError("当前群聊未开放玩家活动查询。")
         player_id = await self.get_kv_data(self._binding_key(event), "")
         if not player_id:
-            return "请先使用 /绑定游戏id 游戏ID。"
+            raise ActivityError("请先使用 /绑定游戏id 游戏ID。")
         client = ActivityClient(
             self.config.get("activity_mcp_url", "").strip(),
             str(self.config.get("api_key", "")).strip(),
         )
+        return client, player_id
+
+    async def _run_activity_request(self, event: AstrMessageEvent, request: str) -> str:
         try:
+            client, player_id = await self._activity_access(event)
             with TemporaryDirectory(prefix="player-activity-") as directory:
                 reply, attachment = await run_activity_agent(
                     self.context, event, client, player_id, request[:1200], directory,

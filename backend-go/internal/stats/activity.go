@@ -49,3 +49,38 @@ func (s *Service) ArchivedActivity(ctx context.Context, serverID, player string,
 	}
 	return result, rows.Err()
 }
+
+// ArchivedActivitySummary reads one player's aggregate and the archive coverage
+// before today. Its result size is independent of the history length.
+type ArchivedActivitySummary struct {
+	Counts      *Counts
+	FirstDate   string
+	LastDate    string
+	CoveredDays int
+	MissingDays int
+}
+
+func (s *Service) ActivityHistory(ctx context.Context, serverID, player, today string) (ArchivedActivitySummary, error) {
+	var summary ArchivedActivitySummary
+	var totals Counts
+	err := s.db.QueryRowContext(ctx, `
+        WITH coverage AS (
+            SELECT min(log_date) AS first_date, max(log_date) AS last_date,
+                   count(DISTINCT log_date) AS day_count
+            FROM import_files WHERE source_id = ? AND log_date < ?
+        ), totals AS (
+            SELECT coalesce(sum(d.broken_count), 0) AS broken, coalesce(sum(d.placed_count), 0) AS placed
+            FROM players AS p JOIN player_daily_stats AS d ON d.player_id = p.id
+            WHERE p.account_key = ? AND d.source_id = ? AND d.stat_date < ?
+        )
+        SELECT coalesce(first_date, ''), coalesce(last_date, ''), day_count,
+               coalesce(CAST(julianday(last_date) - julianday(first_date) AS INTEGER) + 1 - day_count, 0),
+               broken, placed
+        FROM coverage, totals`, serverID, today, storage.Fold(player), serverID, today).Scan(
+		&summary.FirstDate, &summary.LastDate, &summary.CoveredDays, &summary.MissingDays,
+		&totals.Broken, &totals.Placed)
+	if err == nil && summary.CoveredDays > 0 {
+		summary.Counts = &totals
+	}
+	return summary, err
+}

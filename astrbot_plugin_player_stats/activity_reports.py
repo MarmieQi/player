@@ -17,8 +17,12 @@ def _rows(result):
             rows.append((name, day["date"], counts.get("broken", "—"),
                          counts.get("placed", "—"), SOURCES[day["source"]]))
         counts = server["counts"] or {}
-        rows.append((name, "区间合计", counts.get("broken", "—"),
-                     counts.get("placed", "—"), COVERAGE[server["coverage"]]))
+        status = COVERAGE[server["coverage"]]
+        if result.get("scope") == "all" and server.get("archivedDays"):
+            status = f'{server["archiveFromDate"]} 至 {server["archiveToDate"]} 已归档 {server["archivedDays"]} 天'
+            if server.get("archiveMissingDays"):
+                status += f'，档案中间缺 {server["archiveMissingDays"]} 天'
+        rows.append((name, "区间合计", counts.get("broken", "—"), counts.get("placed", "—"), status))
     return rows
 
 
@@ -26,6 +30,8 @@ def render_report(path, result, title, report_format):
     title = title.strip()[:80] or "玩家活动报告"
     subtitle = (f'{result["playerId"]}  ·  {result["fromDate"]} 至 {result["toDate"]}'
                 f'  ·  {result["timezone"]}')
+    if result.get("scope") == "all":
+        subtitle += "  ·  全部已归档和可用当天数据"
     header = ("服务器", "日期", "破坏", "放置", "数据状态")
     rows = _rows(result)
     peak = max((value for row in rows if row[1] != "区间合计"
@@ -75,13 +81,14 @@ def render_report(path, result, title, report_format):
     pdf_rows = [row if row[1] == "区间合计" else
                 (*row[:2], pdf_cell(row[2], "#346f9e"), pdf_cell(row[3], "#407e61"), row[4])
                 for row in rows]
+    normal = ParagraphStyle("Body", fontName=font, fontSize=10, leading=15)
+    pdf_rows = [(*row[:-1], Paragraph(escape(row[-1]), normal)) for row in pdf_rows]
     table = Table([header, *pdf_rows], colWidths=[65, 90, 55, 55, 205], repeatRows=1)
     table.setStyle([
         ("FONTNAME", (0, 0), (-1, -1), font),
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e0edf2")),
         ("LINEBELOW", (0, 0), (-1, -1), 0.25, colors.lightgrey),
     ])
-    normal = ParagraphStyle("Body", fontName=font, fontSize=10, leading=15)
     heading = ParagraphStyle("Heading", parent=normal, fontSize=18, leading=24)
     SimpleDocTemplate(str(path), pagesize=A4, title=title).build([
         Paragraph(escape(title), heading),

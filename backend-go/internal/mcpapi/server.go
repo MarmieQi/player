@@ -32,7 +32,7 @@ type activityReader interface {
 
 func New(reader activityReader, currentKey func(context.Context) (string, error)) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "player", Version: "1.0.0"}, nil)
-	addTool(server, reader, "get_my_activity", "返回绑定玩家的破坏和放置汇总及数据覆盖情况。", false)
+	addTool(server, reader, "get_my_activity", "返回绑定玩家的破坏和放置汇总，scope=all 查询全部已归档数据和当天。", false)
 	addTool(server, reader, "get_my_activity_trend", "按服务器及日期返回绑定玩家的破坏和放置统计，适合画图。", true)
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
@@ -63,7 +63,7 @@ func addTool(server *mcp.Server, reader activityReader, name, description string
 			ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
 			result, err := reader.Query(ctx, player, input, trend)
-			if err != nil && !errors.Is(err, activity.ErrInvalidRange) && !errors.Is(err, activity.ErrUnknownServer) {
+			if err != nil && !errors.Is(err, activity.ErrInvalidRange) && !errors.Is(err, activity.ErrUnknownServer) && !errors.Is(err, activity.ErrInvalidScope) {
 				err = errors.New("活动统计暂时不可用，请稍后重试")
 			}
 			return nil, result, err
