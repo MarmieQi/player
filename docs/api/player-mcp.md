@@ -2,7 +2,7 @@
 
 ## 连接与授权
 
-Go 后端在 `/mcp/v1` 提供无状态 Streamable HTTP，支持 `initialize`、`notifications/initialized`、`tools/list` 和 `tools/call`。插件使用 Go 后端内网地址。公开网页的 Nginx 入口没有转发此路由。
+Go 后端在 `/mcp/v1` 提供无状态 Streamable HTTP，支持 `initialize`、`notifications/initialized`、`tools/list` 和 `tools/call`。Docker 部署通过管理端口转发此路由，宿主机默认端口为 8843，随 ADMIN_PORT 配置。公开端口 9493 对该路径返回 404。
 
 在 player 管理后台「系统设置 → 分享与插件 → AstrBot 插件」复制现有插件密钥，填入 AstrBot 的 `api_key`。玩家统计接口和 MCP 共用该密钥，后台重置后须在 AstrBot 更新。插件从真实消息读取发送者的游戏 ID 绑定，并检查群白名单。白名单为空时只接受私聊。新增个人逐条日志前需验证游戏账号归属。
 
@@ -67,7 +67,7 @@ Go 后端在 `/mcp/v1` 提供无状态 Streamable HTTP，支持 `initialize`、`
 
 开启自然语言个人活动报告，填写 MCP 地址和群白名单，并给人格启用 `get_my_player_activity`。也可以执行 `/活动报告 这周主服按天统计并生成 PDF`。Agent 按请求选择汇总或趋势工具，HTML/PDF 渲染消费本轮查询结果，文件由插件发送。
 
-Docker 部署让 AstrBot 和 Go 后端共享网络，并填写 AstrBot 实际可达的内网地址，例如 `http://backend:8080/mcp/v1`。
+AstrBot 的 MCP 地址填写 player 宿主机的管理入口，例如 `http://player宿主机内网IP:8843/mcp/v1`。
 
 - [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 - [MCP 工具协议](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)

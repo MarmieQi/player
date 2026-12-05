@@ -9,7 +9,7 @@
     "description": "玩家 MCP 地址",
     "type": "string",
     "default": "",
-    "hint": "AstrBot 能访问的完整内网地址，例如 http://backend:8080/mcp/v1。"
+    "hint": "填写 player 管理端口的完整地址，例如 http://player宿主机内网IP:8843/mcp/v1。"
   },
   "activity_group_allowlist": {
     "description": "个人活动功能群白名单",
