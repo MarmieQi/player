@@ -252,7 +252,7 @@ class PlayerStatsPlugin(Star):
         Args:
             player(string): 可选，按发言玩家的游戏 ID 筛选（不区分大小写）
             keyword(string): 可选，按聊天关键词筛选
-            limit(integer): 返回最新条数，1 至 100，默认 50
+            limit(number): 返回最新条数，1 至 100，默认 50
         """
         try:
             client, player_id = await self._activity_access(event)
