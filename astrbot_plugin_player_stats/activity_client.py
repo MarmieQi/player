@@ -1,5 +1,6 @@
 """Scoped client for the player's MCP Streamable HTTP endpoint."""
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -27,6 +28,7 @@ class ActivityClient:
         self._client: httpx.AsyncClient | None = None
         self._protocol_version: str | None = None
         self._request_seq = 0
+        self._init_lock = asyncio.Lock()
 
     async def __aenter__(self):
         if self._client is None:
@@ -64,13 +66,16 @@ class ActivityClient:
     async def _ensure_initialized(self, client: httpx.AsyncClient, player_id: str) -> None:
         if self._protocol_version:
             return
-        initialized = await self._request(
-            client, player_id, "initialize", self._next_id(),
-            {"protocolVersion": "2025-11-25", "capabilities": {},
-             "clientInfo": {"name": "astrbot-player-stats", "version": "1.0.0"}},
-        )
-        self._protocol_version = initialized["protocolVersion"]
-        await self._request(client, player_id, "notifications/initialized", None)
+        async with self._init_lock:
+            if self._protocol_version:
+                return
+            initialized = await self._request(
+                client, player_id, "initialize", self._next_id(),
+                {"protocolVersion": "2025-11-25", "capabilities": {},
+                 "clientInfo": {"name": "astrbot-player-stats", "version": "1.0.0"}},
+            )
+            self._protocol_version = initialized["protocolVersion"]
+            await self._request(client, player_id, "notifications/initialized", None)
 
     async def query(self, player_id: str, arguments: dict, *, trend: bool) -> dict:
         tool_name = "get_my_activity_trend" if trend else "get_my_activity"

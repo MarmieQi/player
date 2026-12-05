@@ -65,13 +65,15 @@ func (s *activityStub) Details(_ context.Context, player string, input activity.
 
 func (s *activityStub) TodayGroupChat(_ context.Context, input activity.TodayGroupChatInput) (activity.TodayGroupChatResult, error) {
 	s.chatCalls++
-	if input.Limit > 100 {
+	if input.Limit > 200 {
 		return activity.TodayGroupChatResult{}, activity.ErrInvalidChatLimit
 	}
 	return activity.TodayGroupChatResult{
-		Timezone: "Asia/Shanghai",
-		Date:     "2026-12-05",
-		Rows:     []string{"[2026-12-05 20:00:00] [INFO]<Steve> hi"},
+		Timezone:   "Asia/Shanghai",
+		Date:       "2026-12-05",
+		Page:       1,
+		TotalPages: 1,
+		Rows:       []string{"20:00:00 <Steve> hi"},
 	}, nil
 }
 

@@ -50,7 +50,7 @@ func New(reader activityReader, currentKey func(context.Context) (string, error)
 		func(ctx context.Context, player string, input activity.DetailsInput) (activity.DetailsResult, error) {
 			return reader.Details(ctx, player, input)
 		})
-	addTypedTool(server, "get_today_group_chat", "返回当天的群服公屏聊天记录（最新最多 100 条），支持按游戏 ID 或关键词筛选。",
+	addTypedTool(server, "get_today_group_chat", "返回当天的群服公屏聊天记录（紧凑格式，支持 fromTime/toTime 时段切片与 page 向前翻页，单页最多 200 条/24KB），可按玩家或关键词筛选。",
 		func(ctx context.Context, _ string, input activity.TodayGroupChatInput) (activity.TodayGroupChatResult, error) {
 			return reader.TodayGroupChat(ctx, input)
 		})
@@ -99,7 +99,8 @@ func addTypedTool[In any, Out any](server *mcp.Server, name, description string,
 				!errors.Is(err, activity.ErrRequireSingleServer) &&
 				!errors.Is(err, activity.ErrDetailRangeTooWide) &&
 				!errors.Is(err, activity.ErrGroupChatUnavailable) &&
-				!errors.Is(err, activity.ErrInvalidChatLimit) {
+				!errors.Is(err, activity.ErrInvalidChatLimit) &&
+				!errors.Is(err, activity.ErrInvalidChatTimeRange) {
 				err = errors.New("活动统计暂时不可用，请稍后重试")
 			}
 			return nil, result, err

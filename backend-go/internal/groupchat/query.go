@@ -19,11 +19,13 @@ import (
 )
 
 const (
-	queryTTL       = 10 * time.Minute
-	maxQueryBytes  = 128 << 20
-	maxResultBytes = 16 << 20
-	maxCacheBytes  = 64 << 20
-	maxQueryRows   = 100000
+	queryTTL         = 10 * time.Minute
+	maxQueryBytes    = 128 << 20
+	maxResultBytes   = 16 << 20
+	maxCacheBytes    = 64 << 20
+	maxQueryRows     = 100000
+	todayChatMaxRows = 200
+	todayChatMaxByte = 24 << 10
 )
 
 type QueryRequest struct {
@@ -168,26 +170,60 @@ func (s *QueryService) Search(ctx context.Context, request QueryRequest) (QueryP
 	return snapshot.page(1, 200, order), nil
 }
 
+type TodayMessagesRequest struct {
+	Player   string
+	Keyword  string
+	FromTime string
+	ToTime   string
+	Page     int
+	Limit    int
+}
+
 type TodayMessagesResult struct {
 	Date         string   `json:"date"`
+	FromTime     string   `json:"fromTime,omitempty"`
+	ToTime       string   `json:"toTime,omitempty"`
+	Page         int      `json:"page"`
+	TotalPages   int      `json:"totalPages"`
 	TotalMatched int      `json:"totalMatched"`
 	Returned     int      `json:"returned"`
+	HasMore      bool     `json:"hasMore"`
 	Truncated    bool     `json:"truncated"`
 	Missing      bool     `json:"missing"`
 	Rows         []string `json:"rows"`
 }
 
-// TodayMessages returns up to limit latest matching chat lines from today's snapshot
-// without storing a pagination cache entry.
-func (s *QueryService) TodayMessages(ctx context.Context, player, keyword string, limit int) (TodayMessagesResult, error) {
-	if len(player) > 256 || len(keyword) > 1024 {
+// TodayMessages returns a budgeted, compact page of today's matching chat lines
+// (page=1 is the latest page; each page is ordered chronologically) without polluting pagination cache.
+func (s *QueryService) TodayMessages(ctx context.Context, req TodayMessagesRequest) (TodayMessagesResult, error) {
+	if len(req.Player) > 256 || len(req.Keyword) > 1024 {
 		return TodayMessagesResult{}, auth.NewHTTPError(400, "玩家名或关键词过长")
 	}
+	limit := req.Limit
 	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 100 {
 		limit = 100
+	}
+	if limit > todayChatMaxRows {
+		limit = todayChatMaxRows
+	}
+	page := req.Page
+	if page <= 0 {
+		page = 1
+	}
+
+	todayStr := s.now().In(s.zone).Format("2006-01-02")
+	today, _ := time.ParseInLocation("2006-01-02", todayStr, s.zone)
+
+	fromClock, hasFrom, err := parseClockBoundary(todayStr, req.FromTime, false, s.zone)
+	if err != nil {
+		return TodayMessagesResult{}, err
+	}
+	toClock, hasTo, err := parseClockBoundary(todayStr, req.ToTime, true, s.zone)
+	if err != nil {
+		return TodayMessagesResult{}, err
+	}
+	if hasFrom && hasTo && toClock.Before(fromClock) {
+		return TodayMessagesResult{}, auth.NewHTTPError(400, "结束时间不能早于开始时间")
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -200,9 +236,6 @@ func (s *QueryService) TodayMessages(ctx context.Context, player, keyword string
 	if err := ctx.Err(); err != nil {
 		return TodayMessagesResult{}, err
 	}
-
-	todayStr := s.now().In(s.zone).Format("2006-01-02")
-	today, _ := time.ParseInLocation("2006-01-02", todayStr, s.zone)
 
 	select {
 	case s.slots <- struct{}{}:
@@ -219,38 +252,111 @@ func (s *QueryService) TodayMessages(ctx context.Context, player, keyword string
 	}
 	defer files.release()
 
-	snapshot, err := scanChatFiles(ctx, files, QueryRequest{Player: player, Keyword: keyword}, s.zone)
+	snapshot, err := scanChatFiles(ctx, files, QueryRequest{Player: req.Player, Keyword: req.Keyword}, s.zone)
 	if err != nil {
 		return TodayMessagesResult{}, err
 	}
 
-	sort.Slice(snapshot.rows, func(i, j int) bool {
-		if !snapshot.rows[i].at.Equal(snapshot.rows[j].at) {
-			return snapshot.rows[i].at.Before(snapshot.rows[j].at)
+	filtered := snapshot.rows
+	if hasFrom || hasTo {
+		filtered = make([]chatRow, 0, len(snapshot.rows))
+		for _, r := range snapshot.rows {
+			if hasFrom && r.at.Before(fromClock) {
+				continue
+			}
+			if hasTo && r.at.After(toClock) {
+				continue
+			}
+			filtered = append(filtered, r)
 		}
-		return snapshot.rows[i].order < snapshot.rows[j].order
+	}
+
+	sort.Slice(filtered, func(i, j int) bool {
+		if !filtered[i].at.Equal(filtered[j].at) {
+			return filtered[i].at.Before(filtered[j].at)
+		}
+		return filtered[i].order < filtered[j].order
 	})
 
-	total := len(snapshot.rows)
-	start := 0
-	truncated := false
-	if total > limit {
-		start = total - limit
-		truncated = true
-	}
-	rows := make([]string, 0, total-start)
-	for _, r := range snapshot.rows[start:] {
-		rows = append(rows, r.raw)
+	total := len(filtered)
+	totalPages := (total + limit - 1) / limit
+	if totalPages == 0 {
+		totalPages = 1
 	}
 
+	end := total - (page-1)*limit
+	if end < 0 {
+		end = 0
+	}
+	start := end - limit
+	if start < 0 {
+		start = 0
+	}
+
+	// Walk backwards from end so byte-budgeted truncation keeps the newest lines in the slice.
+	selected := make([]string, 0, end-start)
+	usedBytes := 0
+	actualStart := end
+	for i := end - 1; i >= start; i-- {
+		compact := compactChatLine(filtered[i].raw)
+		if len(selected) > 0 && usedBytes+len(compact)+1 > todayChatMaxByte {
+			break
+		}
+		usedBytes += len(compact) + 1
+		selected = append(selected, compact)
+		actualStart = i
+	}
+	// Reverse back to chronological order.
+	for l, r := 0, len(selected)-1; l < r; l, r = l+1, r-1 {
+		selected[l], selected[r] = selected[r], selected[l]
+	}
+
+	hasMore := actualStart > 0
 	return TodayMessagesResult{
 		Date:         todayStr,
+		FromTime:     strings.TrimSpace(req.FromTime),
+		ToTime:       strings.TrimSpace(req.ToTime),
+		Page:         page,
+		TotalPages:   totalPages,
 		TotalMatched: total,
-		Returned:     len(rows),
-		Truncated:    truncated,
+		Returned:     len(selected),
+		HasMore:      hasMore,
+		Truncated:    hasMore || end < total,
 		Missing:      len(snapshot.missing) > 0,
-		Rows:         rows,
+		Rows:         selected,
 	}, nil
+}
+
+func parseClockBoundary(dayStr, raw string, isEnd bool, zone *time.Location) (time.Time, bool, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, false, nil
+	}
+	if len(trimmed) != 5 || trimmed[2] != ':' {
+		return time.Time{}, false, auth.NewHTTPError(400, "时间格式须为 HH:MM，例如 20:00")
+	}
+	suffix := ":00"
+	if isEnd {
+		suffix = ":59"
+	}
+	parsed, err := time.ParseInLocation("2006-01-02 15:04:05", dayStr+" "+trimmed+suffix, zone)
+	if err != nil {
+		return time.Time{}, false, auth.NewHTTPError(400, "时间格式须为 HH:MM，例如 20:00")
+	}
+	return parsed, true, nil
+}
+
+var chatPrefixStrip = regexp.MustCompile(`^\[(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})\]\s+\[[^\]]*\](?:\[[^\]]*\])?\s*`)
+
+func compactChatLine(raw string) string {
+	trimmed := strings.TrimPrefix(raw, "\ufeff")
+	loc := chatPrefixStrip.FindStringSubmatchIndex(trimmed)
+	if len(loc) >= 6 {
+		timePart := trimmed[loc[4]:loc[5]]
+		rest := trimmed[loc[1]:]
+		return timePart + " " + rest
+	}
+	return trimmed
 }
 
 func scanChatFiles(ctx context.Context, files queryFiles, request QueryRequest, zone *time.Location) (*querySnapshot, error) {

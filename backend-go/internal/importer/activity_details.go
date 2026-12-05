@@ -391,11 +391,19 @@ func formatDetailDisplay(detail1, detail2 string) string {
 			d2 = name
 		}
 		if label == "" {
-			return d2
+			return truncateRunes(d2, 120)
 		}
-		return label + " (" + d2 + ")"
+		return truncateRunes(label+" ("+d2+")", 120)
 	}
-	return label
+	return truncateRunes(label, 120)
+}
+
+func truncateRunes(s string, max int) string {
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "…"
 }
 
 func topBlocks(counts map[string]int64, limit int) []BlockCountItem {

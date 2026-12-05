@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"player-stats-backend-go/internal/auth"
 	"player-stats-backend-go/internal/groupchat"
 	"player-stats-backend-go/internal/importer"
 	"player-stats-backend-go/internal/stats"
@@ -18,7 +19,8 @@ var ErrInvalidRange = errors.New("日期须为 YYYY-MM-DD，覆盖 1 至 31 天�
 var ErrInvalidScope = errors.New("全部历史只支持汇总且不能同时指定日期，分日统计最多查询 31 天")
 var ErrUnknownServer = errors.New("serverId 须为 main、sub 或 all")
 var ErrGroupChatUnavailable = errors.New("群服聊天查询尚未配置")
-var ErrInvalidChatLimit = errors.New("limit 须在 1 至 100 之间")
+var ErrInvalidChatLimit = errors.New("limit 须在 1 至 200 之间，page 须大于等于 1")
+var ErrInvalidChatTimeRange = errors.New("时间格式须为 HH:MM，且结束时间不能早于开始时间")
 
 type Input struct {
 	Scope    string `json:"scope,omitempty" jsonschema:"all 为全部历史汇总，range 为按日期查询"`
@@ -51,7 +53,7 @@ type ServerResult struct {
 }
 
 type GroupChatReader interface {
-	TodayMessages(ctx context.Context, player, keyword string, limit int) (groupchat.TodayMessagesResult, error)
+	TodayMessages(ctx context.Context, req groupchat.TodayMessagesRequest) (groupchat.TodayMessagesResult, error)
 }
 
 type Service struct {
@@ -71,16 +73,24 @@ func (s *Service) WithGroupChat(reader GroupChatReader) *Service {
 }
 
 type TodayGroupChatInput struct {
-	Player  string `json:"player,omitempty" jsonschema:"可选，按游戏 ID 筛选发言（不区分大小写）"`
-	Keyword string `json:"keyword,omitempty" jsonschema:"可选，按关键词筛选聊天内容"`
-	Limit   int    `json:"limit,omitempty" jsonschema:"返回最新条数，1 至 100，默认 50"`
+	Player   string `json:"player,omitempty" jsonschema:"可选，按游戏 ID 筛选发言（不区分大小写）"`
+	Keyword  string `json:"keyword,omitempty" jsonschema:"可选，按关键词筛选聊天内容"`
+	FromTime string `json:"fromTime,omitempty" jsonschema:"可选，当天起始时间 HH:MM（如 19:00）"`
+	ToTime   string `json:"toTime,omitempty" jsonschema:"可选，当天结束时间 HH:MM（如 22:30）"`
+	Page     int    `json:"page,omitempty" jsonschema:"页码，从 1 开始（1 为最新一页，2 往前翻），默认 1"`
+	Limit    int    `json:"limit,omitempty" jsonschema:"每页最多返回条数，1 至 200，默认 100（受 24KB 安全字节预算保护）"`
 }
 
 type TodayGroupChatResult struct {
 	Timezone     string   `json:"timezone"`
 	Date         string   `json:"date"`
+	FromTime     string   `json:"fromTime,omitempty"`
+	ToTime       string   `json:"toTime,omitempty"`
+	Page         int      `json:"page"`
+	TotalPages   int      `json:"totalPages"`
 	TotalMatched int      `json:"totalMatched"`
 	Returned     int      `json:"returned"`
+	HasMore      bool     `json:"hasMore"`
 	Truncated    bool     `json:"truncated"`
 	Missing      bool     `json:"missing"`
 	Rows         []string `json:"rows"`
@@ -90,11 +100,22 @@ func (s *Service) TodayGroupChat(ctx context.Context, input TodayGroupChatInput)
 	if s.groupChat == nil {
 		return TodayGroupChatResult{}, ErrGroupChatUnavailable
 	}
-	if input.Limit < 0 || input.Limit > 100 {
+	if input.Limit < 0 || input.Limit > 200 || input.Page < 0 {
 		return TodayGroupChatResult{}, ErrInvalidChatLimit
 	}
-	res, err := s.groupChat.TodayMessages(ctx, strings.TrimSpace(input.Player), strings.TrimSpace(input.Keyword), input.Limit)
+	res, err := s.groupChat.TodayMessages(ctx, groupchat.TodayMessagesRequest{
+		Player:   strings.TrimSpace(input.Player),
+		Keyword:  strings.TrimSpace(input.Keyword),
+		FromTime: strings.TrimSpace(input.FromTime),
+		ToTime:   strings.TrimSpace(input.ToTime),
+		Page:     input.Page,
+		Limit:    input.Limit,
+	})
 	if err != nil {
+		var httpErr *auth.HTTPError
+		if errors.As(err, &httpErr) && httpErr.Status == 400 {
+			return TodayGroupChatResult{}, ErrInvalidChatTimeRange
+		}
 		return TodayGroupChatResult{}, err
 	}
 	rows := res.Rows
@@ -104,8 +125,13 @@ func (s *Service) TodayGroupChat(ctx context.Context, input TodayGroupChatInput)
 	return TodayGroupChatResult{
 		Timezone:     s.location.String(),
 		Date:         res.Date,
+		FromTime:     res.FromTime,
+		ToTime:       res.ToTime,
+		Page:         res.Page,
+		TotalPages:   res.TotalPages,
 		TotalMatched: res.TotalMatched,
 		Returned:     res.Returned,
+		HasMore:      res.HasMore,
 		Truncated:    res.Truncated,
 		Missing:      res.Missing,
 		Rows:         rows,

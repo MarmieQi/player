@@ -42,6 +42,8 @@ class PlayerStatsPlugin(Star):
         self._last_xray_ws_error = ""
         self._log_query_usage: dict[str, list[datetime]] = {}
         self._recent_log_query_events: dict[str, datetime] = {}
+        self._mcp_client: ActivityClient | None = None
+        self._mcp_client_key: tuple[str, str] | None = None
         self._start_xray_group_task_if_needed()
 
     def _start_xray_group_task_if_needed(self):
@@ -245,28 +247,42 @@ class PlayerStatsPlugin(Star):
 
     @filter.llm_tool(name="get_today_group_chat")
     async def ai_today_group_chat(
-        self, event: AstrMessageEvent, player: str = "", keyword: str = "", limit: int = 50,
+        self, event: AstrMessageEvent, player: str = "", keyword: str = "",
+        from_time: str = "", to_time: str = "", page: int = 1, limit: int = 100,
     ) -> str:
-        """查询当天的群服公屏聊天记录（最新最多 100 条），可按玩家游戏 ID 或关键词筛选。
+        """查询当天的群服公屏聊天记录（紧凑格式，默认返回最新 100 条；若 hasMore 为 true 可调 page 往前翻，或用 from_time/to_time 按时段查询）。
 
         Args:
             player(string): 可选，按发言玩家的游戏 ID 筛选（不区分大小写）
             keyword(string): 可选，按聊天关键词筛选
-            limit(number): 返回最新条数，1 至 100，默认 50
+            from_time(string): 可选，当天起始时间 HH:MM（例如 20:00）
+            to_time(string): 可选，当天结束时间 HH:MM（例如 22:30）
+            page(number): 页码，从 1 开始（1 为最新一页，2 往前翻），默认 1
+            limit(number): 每页最多返回条数，1 至 200，默认 100
         """
         try:
             client, player_id = await self._activity_access(event)
             try:
                 safe_limit = int(limit)
             except (TypeError, ValueError):
-                safe_limit = 50
-            if safe_limit < 1 or safe_limit > 100:
-                return "返回条数请控制在 1 到 100 条之间。"
-            args: dict[str, Any] = {"limit": safe_limit}
+                safe_limit = 100
+            try:
+                safe_page = int(page)
+            except (TypeError, ValueError):
+                safe_page = 1
+            if safe_limit < 1 or safe_limit > 200:
+                return "返回条数请控制在 1 到 200 条之间。"
+            if safe_page < 1:
+                return "页码须大于等于 1。"
+            args: dict[str, Any] = {"page": safe_page, "limit": safe_limit}
             if player and player.strip():
                 args["player"] = player.strip()
             if keyword and keyword.strip():
                 args["keyword"] = keyword.strip()
+            if from_time and from_time.strip():
+                args["fromTime"] = from_time.strip()
+            if to_time and to_time.strip():
+                args["toTime"] = to_time.strip()
             data = await client.query_today_group_chat(player_id, args)
             return activity_json(data)
         except ActivityError as exc:
@@ -287,11 +303,17 @@ class PlayerStatsPlugin(Star):
         player_id = await self.get_kv_data(self._binding_key(event), "")
         if not player_id:
             raise ActivityError("请先使用 /绑定游戏id 游戏ID。")
-        client = ActivityClient(
-            self.config.get("activity_mcp_url", "").strip(),
-            str(self.config.get("api_key", "")).strip(),
-        )
-        return client, player_id
+        url = self.config.get("activity_mcp_url", "").strip()
+        secret = str(self.config.get("api_key", "")).strip()
+        key = (url, secret)
+        if self._mcp_client is None or self._mcp_client_key != key:
+            if self._mcp_client is not None:
+                await self._mcp_client.aclose()
+            client = ActivityClient(url, secret)
+            await client.__aenter__()
+            self._mcp_client = client
+            self._mcp_client_key = key
+        return self._mcp_client, player_id
 
     @filter.command("我的游戏信息", alias={"我的信息", "我的统计", "方块统计"})
     async def my_game_stats(self, event: AstrMessageEvent):
@@ -1679,6 +1701,10 @@ class PlayerStatsPlugin(Star):
 
     async def terminate(self):
         """插件卸载时调用。"""
+        if self._mcp_client is not None:
+            await self._mcp_client.aclose()
+            self._mcp_client = None
+            self._mcp_client_key = None
         if self._xray_group_task:
             self._xray_group_task.cancel()
             try:
