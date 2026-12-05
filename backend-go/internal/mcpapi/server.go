@@ -28,12 +28,27 @@ type claims struct {
 
 type activityReader interface {
 	Query(context.Context, string, activity.Input, bool) (activity.Result, error)
+	Resources(context.Context, string, activity.ResourceInput) (activity.ResourceResult, error)
+	Milestones(context.Context, string, activity.MilestoneInput) (activity.MilestoneResult, error)
+	Details(context.Context, string, activity.DetailsInput) (activity.DetailsResult, error)
 }
 
 func New(reader activityReader, currentKey func(context.Context) (string, error)) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "player", Version: "1.0.0"}, nil)
 	addTool(server, reader, "get_my_activity", "返回绑定玩家的破坏和放置汇总，scope=all 查询全部已归档数据和当天。", false)
 	addTool(server, reader, "get_my_activity_trend", "按服务器及日期返回绑定玩家的破坏和放置统计，适合画图。", true)
+	addTypedTool(server, "get_my_resources", "返回绑定玩家的矿物、原木、树苗采集明细（含当天实时数据，支持按 keyword 过滤，如 钻石），适合快速查询挖矿数量。",
+		func(ctx context.Context, player string, input activity.ResourceInput) (activity.ResourceResult, error) {
+			return reader.Resources(ctx, player, input)
+		})
+	addTypedTool(server, "get_my_milestones", "返回绑定玩家的首次上线时间与历史里程碑记录。",
+		func(ctx context.Context, player string, input activity.MilestoneInput) (activity.MilestoneResult, error) {
+			return reader.Milestones(ctx, player, input)
+		})
+	addTypedTool(server, "get_my_activity_details", "返回绑定玩家在单个服务器最多连续 7 天的脱敏行为明细（维度分布、24小时活跃、Top方块及最近事件，不含坐标与/w私信），支持按 block 方块名/ID 智能过滤。",
+		func(ctx context.Context, player string, input activity.DetailsInput) (activity.DetailsResult, error) {
+			return reader.Details(ctx, player, input)
+		})
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -54,16 +69,30 @@ func New(reader activityReader, currentKey func(context.Context) (string, error)
 }
 
 func addTool(server *mcp.Server, reader activityReader, name, description string, trend bool) {
+	addTypedTool(server, name, description,
+		func(ctx context.Context, player string, input activity.Input) (activity.Result, error) {
+			return reader.Query(ctx, player, input, trend)
+		})
+}
+
+func addTypedTool[In any, Out any](server *mcp.Server, name, description string, fn func(context.Context, string, In) (Out, error)) {
 	mcp.AddTool(server, &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
-		func(ctx context.Context, _ *mcp.CallToolRequest, input activity.Input) (*mcp.CallToolResult, activity.Result, error) {
+		func(ctx context.Context, _ *mcp.CallToolRequest, input In) (*mcp.CallToolResult, Out, error) {
+			var zero Out
 			player, _ := ctx.Value(subjectKey{}).(string)
 			if player == "" {
-				return nil, activity.Result{}, errors.New("玩家授权不可用")
+				return nil, zero, errors.New("玩家授权不可用")
 			}
 			ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
-			result, err := reader.Query(ctx, player, input, trend)
-			if err != nil && !errors.Is(err, activity.ErrInvalidRange) && !errors.Is(err, activity.ErrUnknownServer) && !errors.Is(err, activity.ErrInvalidScope) {
+			result, err := fn(ctx, player, input)
+			if err != nil &&
+				!errors.Is(err, activity.ErrInvalidRange) &&
+				!errors.Is(err, activity.ErrUnknownServer) &&
+				!errors.Is(err, activity.ErrInvalidScope) &&
+				!errors.Is(err, activity.ErrUnknownCategory) &&
+				!errors.Is(err, activity.ErrRequireSingleServer) &&
+				!errors.Is(err, activity.ErrDetailRangeTooWide) {
 				err = errors.New("活动统计暂时不可用，请稍后重试")
 			}
 			return nil, result, err

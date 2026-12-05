@@ -20,6 +20,31 @@ func Lookup(raw string) (string, bool) {
 	return name, ok
 }
 
+// MatchIdentifiers matches Bedrock block/item identifiers by exact ID or case-insensitive
+// substring against both English IDs and Chinese display names.
+func MatchIdentifiers(query string) map[string]struct{} {
+	trimmed := strings.TrimSpace(query)
+	if trimmed == "" {
+		return nil
+	}
+	if exact := normalizeIdentifier(trimmed); exact != "" {
+		if _, ok := names[exact]; ok {
+			return map[string]struct{}{exact: {}}
+		}
+	}
+	needle := strings.ToLower(trimmed)
+	matched := make(map[string]struct{})
+	for id, label := range names {
+		if strings.Contains(id, needle) || strings.Contains(strings.ToLower(label), needle) {
+			matched[id] = struct{}{}
+		}
+	}
+	if len(matched) == 0 {
+		return nil
+	}
+	return matched
+}
+
 func normalizeIdentifier(raw string) string {
 	value := strings.ToLower(strings.TrimSpace(raw))
 	if value == "" || value == "-" || strings.ContainsAny(value, " \t\r\n") {

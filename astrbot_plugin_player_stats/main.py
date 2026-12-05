@@ -15,7 +15,7 @@ from astrbot.api.message_components import File
 from astrbot.api.star import Context, Star, register
 from astrbot.core.star.filter.command import GreedyStr
 
-from .activity_agent import activity_arguments, activity_json, compact_activity, run_activity_agent
+from .activity_agent import activity_arguments, activity_json, compact_activity
 from .activity_client import ActivityClient, ActivityError
 from .activity_reports import render_report
 from .server_names import SERVER_NAMES, server_label
@@ -92,11 +92,6 @@ class PlayerStatsPlugin(Star):
             "之后发送 /我的游戏信息 即可查询。"
         )
 
-    @filter.command("活动报告")
-    async def activity_report(self, event: AstrMessageEvent, request: GreedyStr = ""):
-        """查询自己的活动，可指定时间、服务器以及 HTML 或 PDF。"""
-        yield event.plain_result(await self._run_activity_request(event, str(request).strip() or "汇总我今天的游戏活动"))
-
     @filter.llm_tool(name="get_my_player_activity")
     async def ai_activity_report(
         self, event: AstrMessageEvent, from_date: str = "", to_date: str = "",
@@ -134,6 +129,97 @@ class PlayerStatsPlugin(Star):
             logger.warning("玩家活动查询失败，错误类型 %s", type(exc).__name__)
             return "玩家活动暂时无法查询。"
 
+    @filter.llm_tool(name="get_my_player_resources")
+    async def ai_player_resources(
+        self, event: AstrMessageEvent, category: str = "all",
+        from_date: str = "", to_date: str = "", server_id: str = "all", scope: str = "", keyword: str = "",
+    ) -> str:
+        """查询当前玩家的矿物、原木、树苗采集明细（含当天数据），用主服、生电服简短回复。
+
+        Args:
+            category(string): 资源分类，ore（矿物）、wood（原木）、sapling（树苗）或 all（全部）
+            from_date(string): 起始日期 YYYY-MM-DD，不填日期时默认查全部历史
+            to_date(string): 结束日期 YYYY-MM-DD，包含当天
+            server_id(string): main 为主服，sub 为生电服，all 为两服
+            scope(string): 全部历史用 all，按区间用 range
+            keyword(string): 可选，按中文名或类型关键字过滤（如 钻石、橡木）
+        """
+        try:
+            client, player_id = await self._activity_access(event)
+            category = (category or "all").strip().lower()
+            if category not in ("all", "ore", "wood", "sapling"):
+                return "资源分类请选择 ore、wood、sapling 或 all。"
+            effective_scope = scope or ("range" if (from_date or to_date) else "all")
+            args = activity_arguments(from_date, to_date, server_id, effective_scope)
+            args["category"] = category
+            if keyword and keyword.strip():
+                args["keyword"] = keyword.strip()
+            data = await client.query_resources(player_id, args)
+            return activity_json(data)
+        except ActivityError as exc:
+            return str(exc)
+        except Exception as exc:
+            logger.warning("玩家资源查询失败，错误类型 %s", type(exc).__name__)
+            return "玩家资源统计暂时无法查询。"
+
+    @filter.llm_tool(name="get_my_player_activity_details")
+    async def ai_player_activity_details(
+        self, event: AstrMessageEvent, server_id: str = "", from_date: str = "", to_date: str = "",
+        block: str = "", action: str = "",
+    ) -> str:
+        """查询单个服务器最多连续 7 天的脱敏行为明细（维度、活跃时段、Top方块或指定方块统计），必须明确指定主服或生电服。
+
+        Args:
+            server_id(string): 必填，main 为主服，sub 为生电服；不确定时先问玩家
+            from_date(string): 起始日期 YYYY-MM-DD，省略时使用结束日期或今天
+            to_date(string): 结束日期 YYYY-MM-DD，包含当天，最多连续 7 天
+            block(string): 可选，按方块中文名、英文 ID 或关键字过滤（如 黑曜石、钻石矿、obsidian）
+            action(string): 可选，按行为过滤（如 破坏方块、放置方块、放入容器、从容器取出）
+        """
+        try:
+            client, player_id = await self._activity_access(event)
+            sid = (server_id or "").strip()
+            if sid not in ("main", "sub"):
+                return "明细查询请先确认要查主服（main）还是生电服（sub）。"
+            args = {"serverId": sid}
+            if from_date and from_date.strip():
+                args["fromDate"] = from_date.strip()
+            if to_date and to_date.strip():
+                args["toDate"] = to_date.strip()
+            if block and block.strip():
+                args["block"] = block.strip()
+            if action and action.strip():
+                args["action"] = action.strip()
+            data = await client.query_activity_details(player_id, args)
+            return activity_json(data)
+        except ActivityError as exc:
+            return str(exc)
+        except Exception as exc:
+            logger.warning("玩家明细查询失败，错误类型 %s", type(exc).__name__)
+            return "玩家行为明细暂时无法查询。"
+
+    @filter.llm_tool(name="get_my_player_milestones")
+    async def ai_player_milestones(
+        self, event: AstrMessageEvent, server_id: str = "all",
+    ) -> str:
+        """查询当前玩家的首次上线时间与历史里程碑达成记录，用主服、生电服简短回复。
+
+        Args:
+            server_id(string): main 为主服，sub 为生电服，all 为两服
+        """
+        try:
+            client, player_id = await self._activity_access(event)
+            sid = (server_id or "all").strip()
+            if sid not in ("main", "sub", "all"):
+                return "服务器请选择 main、sub 或 all。"
+            data = await client.query_milestones(player_id, {"serverId": sid})
+            return activity_json(data)
+        except ActivityError as exc:
+            return str(exc)
+        except Exception as exc:
+            logger.warning("玩家里程碑查询失败，错误类型 %s", type(exc).__name__)
+            return "玩家里程碑记录暂时无法查询。"
+
     async def _activity_access(self, event: AstrMessageEvent) -> tuple[ActivityClient, str]:
         if not self._config_bool("enable_activity_agent", False):
             raise ActivityError("玩家活动报告尚未启用。")
@@ -151,24 +237,6 @@ class PlayerStatsPlugin(Star):
             str(self.config.get("api_key", "")).strip(),
         )
         return client, player_id
-
-    async def _run_activity_request(self, event: AstrMessageEvent, request: str) -> str:
-        try:
-            client, player_id = await self._activity_access(event)
-            with TemporaryDirectory(prefix="player-activity-") as directory:
-                reply, attachment = await run_activity_agent(
-                    self.context, event, client, player_id, request[:1200], directory,
-                )
-                if attachment is not None:
-                    await event.send(MessageChain(chain=[File(name=attachment.name, file=str(attachment))]))
-                elif any(word in request.lower() for word in ("pdf", "html")):
-                    return "这次查询没有生成附件，可以缩小范围后重试。"
-                return reply or ("报告已发送。" if attachment else "这次查询没有生成回复，请稍后重试。")
-        except ActivityError as exc:
-            return str(exc)
-        except Exception as exc:
-            logger.warning("玩家活动 Agent 执行失败，错误类型 %s", type(exc).__name__)
-            return "玩家活动报告暂时无法生成，请稍后重试。"
 
     @filter.command("我的游戏信息", alias={"我的信息", "我的统计", "方块统计"})
     async def my_game_stats(self, event: AstrMessageEvent):

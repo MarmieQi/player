@@ -59,13 +59,9 @@ func New(archive *stats.Service, live *importer.Service, location *time.Location
 func (s *Service) Query(ctx context.Context, player string, input Input, trend bool) (Result, error) {
 	today := storage.Date(time.Now().In(s.location))
 
-	servers := []string{"main", "sub"}
-	switch input.ServerID {
-	case "", "all":
-	case "main", "sub":
-		servers = []string{input.ServerID}
-	default:
-		return Result{}, ErrUnknownServer
+	servers, err := resolveServers(input.ServerID)
+	if err != nil {
+		return Result{}, err
 	}
 	if input.Scope == "all" {
 		if trend || input.FromDate != "" || input.ToDate != "" {

@@ -13,9 +13,15 @@ import (
 	"time"
 
 	"player-stats-backend-go/internal/activity"
+	"player-stats-backend-go/internal/importer"
 )
 
-type activityStub struct{ calls int }
+type activityStub struct {
+	calls          int
+	resourceCalls  int
+	milestoneCalls int
+	detailCalls    int
+}
 
 func (s *activityStub) Query(_ context.Context, player string, input activity.Input, trend bool) (activity.Result, error) {
 	s.calls++
@@ -23,6 +29,37 @@ func (s *activityStub) Query(_ context.Context, player string, input activity.In
 		return activity.Result{}, activity.ErrUnknownServer
 	}
 	return activity.Result{PlayerID: player, Timezone: "Asia/Shanghai", Servers: []activity.ServerResult{}}, nil
+}
+
+func (s *activityStub) Resources(_ context.Context, player string, input activity.ResourceInput) (activity.ResourceResult, error) {
+	s.resourceCalls++
+	if input.Category == "invalid" {
+		return activity.ResourceResult{}, activity.ErrUnknownCategory
+	}
+	return activity.ResourceResult{Scope: "all", PlayerID: player, Timezone: "Asia/Shanghai", Servers: []activity.ServerResourceResult{}}, nil
+}
+
+func (s *activityStub) Milestones(_ context.Context, player string, _ activity.MilestoneInput) (activity.MilestoneResult, error) {
+	s.milestoneCalls++
+	return activity.MilestoneResult{PlayerID: player, Timezone: "Asia/Shanghai", Servers: []activity.ServerMilestoneResult{}}, nil
+}
+
+func (s *activityStub) Details(_ context.Context, player string, input activity.DetailsInput) (activity.DetailsResult, error) {
+	s.detailCalls++
+	if input.ServerID != "main" && input.ServerID != "sub" {
+		return activity.DetailsResult{}, activity.ErrRequireSingleServer
+	}
+	return activity.DetailsResult{
+		ServerID:       input.ServerID,
+		PlayerID:       player,
+		Timezone:       "Asia/Shanghai",
+		CoveredDates:   []string{},
+		MissingDates:   []string{},
+		ActionCounts:   map[string]int64{},
+		Dimensions:     map[string]int64{},
+		HourlyActivity: []importer.HourCountItem{},
+		RecentEvents:   []importer.DesensitizedEvent{},
+	}, nil
 }
 
 func TestMCPToolUsesSignedSubject(t *testing.T) {
@@ -54,6 +91,18 @@ func TestMCPToolUsesSignedSubject(t *testing.T) {
 	replacement := testToken(current, "Steve", time.Now().Add(time.Minute))
 	if res := callMCP(handler, replacement, args); res.Code != http.StatusOK || stub.calls != 2 {
 		t.Fatalf("new signature after rotation gave %d with %d calls: %s", res.Code, stub.calls, res.Body)
+	}
+	resArgs := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_my_resources","arguments":{"category":"ore"}}}`
+	if res := callMCP(handler, replacement, resArgs); res.Code != http.StatusOK || stub.resourceCalls != 1 || !strings.Contains(res.Body.String(), `"playerId":"Steve"`) {
+		t.Fatalf("get_my_resources failed: %d %s", res.Code, res.Body)
+	}
+	mileArgs := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_my_milestones","arguments":{"serverId":"main"}}}`
+	if res := callMCP(handler, replacement, mileArgs); res.Code != http.StatusOK || stub.milestoneCalls != 1 || !strings.Contains(res.Body.String(), `"playerId":"Steve"`) {
+		t.Fatalf("get_my_milestones failed: %d %s", res.Code, res.Body)
+	}
+	detArgs := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_my_activity_details","arguments":{"serverId":"main","block":"钻石矿"}}}`
+	if res := callMCP(handler, replacement, detArgs); res.Code != http.StatusOK || stub.detailCalls != 1 || !strings.Contains(res.Body.String(), `"playerId":"Steve"`) {
+		t.Fatalf("get_my_activity_details failed: %d %s", res.Code, res.Body)
 	}
 }
 
