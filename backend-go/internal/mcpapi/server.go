@@ -5,7 +5,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -15,7 +14,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"player-stats-backend-go/internal/activity"
-	"player-stats-backend-go/internal/personalcsv"
 )
 
 const Path = "/mcp/v1"
@@ -23,7 +21,6 @@ const Path = "/mcp/v1"
 type subjectKey struct{}
 
 type claims struct {
-	Actor     string `json:"actor,omitempty"`
 	Audience  string `json:"aud"`
 	PlayerID  string `json:"sub"`
 	ExpiresAt int64  `json:"exp"`
@@ -33,13 +30,10 @@ type activityReader interface {
 	Query(context.Context, string, activity.Input, bool) (activity.Result, error)
 }
 
-func New(reader activityReader, currentKey func(context.Context) (string, error), personal *personalcsv.Service) http.Handler {
+func New(reader activityReader, currentKey func(context.Context) (string, error)) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "player", Version: "1.0.0"}, nil)
 	addTool(server, reader, "get_my_activity", "返回绑定玩家的破坏和放置汇总，scope=all 查询全部已归档数据和当天。", false)
 	addTool(server, reader, "get_my_activity_trend", "按服务器及日期返回绑定玩家的破坏和放置统计，适合画图。", true)
-	if personal != nil {
-		registerPersonal(server, personal)
-	}
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -48,27 +42,21 @@ func New(reader activityReader, currentKey func(context.Context) (string, error)
 			http.Error(w, "Plugin key unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		token := verify(r.Header.Get("Authorization"), []byte(strings.TrimSpace(secret)), time.Now())
-		if token.PlayerID == "" {
+		player := verify(r.Header.Get("Authorization"), []byte(strings.TrimSpace(secret)), time.Now())
+		if player == "" {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}
-		w.Header().Set("Cache-Control", "no-store")
-		if id, ok := strings.CutPrefix(r.URL.Path, Path+"/exports/"); ok {
-			downloadPersonal(w, r, id, token.subject(), personal)
-			return
-		}
 		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
-		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), subjectKey{}, token)))
+		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), subjectKey{}, player)))
 	})
 }
 
 func addTool(server *mcp.Server, reader activityReader, name, description string, trend bool) {
 	mcp.AddTool(server, &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input activity.Input) (*mcp.CallToolResult, activity.Result, error) {
-			token, _ := ctx.Value(subjectKey{}).(claims)
-			player := token.PlayerID
+			player, _ := ctx.Value(subjectKey{}).(string)
 			if player == "" {
 				return nil, activity.Result{}, errors.New("玩家授权不可用")
 			}
@@ -82,41 +70,35 @@ func addTool(server *mcp.Server, reader activityReader, name, description string
 		})
 }
 
-func verify(header string, secret []byte, now time.Time) claims {
+func verify(header string, secret []byte, now time.Time) string {
 	raw, ok := strings.CutPrefix(header, "Bearer ")
 	if !ok || len(raw) > 1024 {
-		return claims{}
+		return ""
 	}
 	payload, signature, ok := strings.Cut(raw, ".")
 	if !ok {
-		return claims{}
+		return ""
 	}
 	digest, err := base64.RawURLEncoding.DecodeString(signature)
 	if err != nil {
-		return claims{}
+		return ""
 	}
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(payload))
 	if !hmac.Equal(mac.Sum(nil), digest) {
-		return claims{}
+		return ""
 	}
 	decoded, err := base64.RawURLEncoding.DecodeString(payload)
 	if err != nil {
-		return claims{}
+		return ""
 	}
 	var token claims
 	if json.Unmarshal(decoded, &token) != nil || token.Audience != "player-mcp-v1" ||
 		token.ExpiresAt <= now.Unix() || token.ExpiresAt > now.Add(2*time.Minute).Unix() {
-		return claims{}
+		return ""
 	}
 	if len(token.PlayerID) > 128 || strings.TrimSpace(token.PlayerID) != token.PlayerID {
-		return claims{}
+		return ""
 	}
-	if token.Actor != "" {
-		decodedActor, err := hex.DecodeString(token.Actor)
-		if err != nil || len(decodedActor) != 32 || hex.EncodeToString(decodedActor) != token.Actor {
-			return claims{}
-		}
-	}
-	return token
+	return token.PlayerID
 }

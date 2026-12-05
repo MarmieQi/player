@@ -249,7 +249,6 @@ function logPlayerActionNoPos(player, action, detail1, detail2 = "-") {
 
 // 写入日志到文件
 function writeLogToFile(logLine) {
-    logLine = logLine.replace(/[\r\n]/g, " ");
     // 检查日志是否匹配屏蔽关键词，若匹配则不写入日志
     if (isLogBlocked(logLine)) {
         return;
@@ -276,46 +275,6 @@ function writeLogToFile(logLine) {
 // 在插件加载时初始化配置
 initConfig();
 
-let lastProofCleanup = 0;
-
-// Only this player-only command writes the proof directory. Chat and CSV
-// content are never accepted by the backend as ownership proof.
-mc.regPlayerCmd("playerverify", "Verify account ownership for player statistics", (player, args) => {
-    if (!player) return false;
-    const code = args[0] || "";
-    const now = Math.floor(Date.now() / 1000);
-    const issuedAt = parseInt(code.slice(0, 8), 16);
-    if (args.length !== 1 || !/^[a-f0-9]{32}$/.test(code) || now - issuedAt > 900 || issuedAt - now > 30) {
-        player.tell("验证码无效或已过期。");
-        return false;
-    }
-    const playerName = player.realName || player.name;
-    if (!playerName) return false;
-    const logPath = getLogPath().replace(/\\/g, "/");
-    const slash = logPath.lastIndexOf("/");
-    const directory = (slash >= 0 ? logPath.slice(0, slash + 1) : "") + "account-verification";
-    if (!file.exists(directory)) file.mkdir(directory);
-    if (now - lastProofCleanup > 3600) {
-        lastProofCleanup = now;
-        for (const name of file.getFilesList(directory) || []) {
-            if (/^[a-f0-9]{32}\.json$/.test(name) && now - parseInt(name.slice(0, 8), 16) > 86400) {
-                file.delete(directory + "/" + name);
-            }
-        }
-    }
-    const path = directory + "/" + code + ".json";
-    if (file.exists(path)) {
-        player.tell("这个验证码已提交，请回机器人私聊确认。");
-        return false;
-    }
-    if (!file.writeTo(path, JSON.stringify({player: playerName}))) {
-        player.tell("无法写入验证记录，请联系服务器管理员。");
-        return false;
-    }
-    player.tell("已提交，请回机器人私聊确认。");
-    return false;
-}, 0);
-
 // 注册事件监听器 
 
 mc.listen("onChat", (player, msg) => {
@@ -324,7 +283,6 @@ mc.listen("onChat", (player, msg) => {
 });
 
 mc.listen("onPlayerCmd", (player, cmd) => {
-    if (/^\s*\/?playerverify(?:\s|$)/i.test(cmd)) return;
     if (!isEventEnabled("command")) return;
     logPlayerAction(player, "执行命令", cmd);
 });
